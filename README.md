@@ -10,6 +10,12 @@ profiles for PTZOptics, Sony, and Nearus models let you read lens position,
 recall presets, or adjust exposure where supported. Use blocking calls, Tokio,
 smol, or your own async executor. [Check your camera](#camera-support)
 
+To let an MCP client inspect cameras or control a shot, run the optional
+[`grafton-visca-mcp` server](docs/mcp.md) or mount it in an existing Rust
+`rmcp` host. It starts read-only and shares camera sessions across clients.
+[Rehearse with two simulated cameras](docs/mcp.md#rehearse-without-hardware)
+before connecting equipment.
+
 ## Quick start
 
 Add the crate to `Cargo.toml`. The default blocking API needs no async runtime.

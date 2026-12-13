@@ -8,16 +8,21 @@ const STANDARD_STOP: &[u8] = &[0x81, 1, 4, 7, 0, 0xff];
 fn zoom_request(bytes: &[u8], reply_shape: CommandReply) -> RuntimeRequest {
     let mut wire = EncodedMessage::new(bytes).expect("valid test packet");
     let family = match bytes {
-        HIGH_RESOLUTION_DRIVE => Some(ZoomDriveFamily::HighResolution),
-        STANDARD_DRIVE => Some(ZoomDriveFamily::Standard),
+        HIGH_RESOLUTION_DRIVE => Some(DriveFamily::HighResolution),
+        STANDARD_DRIVE => Some(DriveFamily::Zoom),
         _ => None,
     };
     if let Some(family) = family {
-        wire = wire.with_zoom_drive_family(family);
+        wire = wire.with_drive_family(family);
     }
     RuntimeRequest::Command {
         wire: Arc::new(wire),
-        context: context(1),
+        context: RequestContext {
+            motion: Some(MotionEffect {
+                axes: crate::AffectedAxes::ZOOM,
+            }),
+            ..context(1)
+        },
         reply_shape,
         not_executable: false,
         applied_state: None,
@@ -81,7 +86,7 @@ fn halt_resolves_the_drive_present_at_dispatch_and_pins_the_wire_across_retry() 
     stop.context_mut().dispatch_deadline = Some(start + Duration::from_secs(1));
     let turn = engine.begin_input_turn(start);
     let halt = engine.admit_in_turn(&turn, stop).expect("halt STOP admits");
-    engine.offer_high_resolution_zoom_stop(halt, wire_for_test(HIGH_RESOLUTION_STOP));
+    engine.offer_alternate_stop(halt, wire_for_test(HIGH_RESOLUTION_STOP));
     let rejected = engine.handle_turn(buffer_full(2), start, EngineTurn::InputOnly);
     assert_eq!(terminal_id(&rejected), Some(drive));
     let effects = engine.advance(start);
@@ -104,8 +109,8 @@ fn halt_resolves_the_drive_present_at_dispatch_and_pins_the_wire_across_retry() 
     send_ok(&mut engine, &effects, Some(4), start);
     finish_command(&mut engine, 4, start);
     assert!(!engine.targets[TargetSlot::CAMERA_1]
-        .zoom_drive
-        .use_high_resolution_stop());
+        .drive
+        .use_alternate(crate::AffectedAxes::ZOOM));
 
     let retried = engine.advance(retry_at);
     let (_, written, payload) = request_transmit(&retried);

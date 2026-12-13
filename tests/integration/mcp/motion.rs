@@ -1,0 +1,425 @@
+use super::*;
+use fake_camera::{FOCUS_STOP, ZOOM_STOP, ZOOM_TELE};
+
+const MOVE: &str = "visca_zoom";
+const PT_STOP: &[u8] = &[0x81, 1, 6, 1, 0x0c, 0x0a, 3, 3, 0xff];
+
+fn set(wait: &str) -> Value {
+    json!({"action":"set_position","position":4096,"wait":wait})
+}
+
+fn drive(ms: u64) -> Value {
+    json!({"action":"tele","duration_ms":ms})
+}
+
+async fn sent(fake: &FakeCamera, count: usize) {
+    fake.wait_for_writes_async(&TokioExecutor::from_current().unwrap(), count)
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn observation_timeout_keeps_the_original_move_while_ack_and_application_are_distinct() {
+    let fake = FakeCamera::new(|frame, reply| {
+        assert_eq!(frame, SET_ZOOM);
+        reply.reply([0x90, 0x41, 0xff]);
+    });
+    let session = session(&fake).await;
+    let server = server(&session);
+    let client = connect(server.clone(), Operator::default(), false).await;
+    let other = connect(server.clone(), Operator::default(), false).await;
+    let mut progress = client.service().progress.subscribe();
+    let mut args = set("settled");
+    args["timeout_ms"] = json!(250);
+    let pending = error(&client, MOVE, args).await;
+    assert_eq!(pending["status"], "observation_timeout");
+    assert_eq!(pending["error"]["stage"], "observation", "{pending}");
+    assert_eq!(pending["error"]["certainty"], "still_live");
+    assert_eq!(pending["error"]["recovery"], "wait_again");
+    assert_eq!(pending["admitted"], true);
+    assert_eq!(pending["ack_observed"], true);
+    assert_eq!(pending["applied"], false);
+    assert_eq!(progress.try_recv().unwrap(), 1.0);
+    assert_eq!(progress.try_recv().unwrap(), 2.0);
+    let resume = json!({"operation":pending["operation"],"wait":"settled"});
+    error(&other, "visca_wait", resume.clone()).await;
+    fake.push([0x90, 0x51, 0xff]);
+    let confirmed = call(&client, "visca_wait", resume.clone()).await;
+    assert_eq!(confirmed["status"], "settled");
+    assert_eq!(confirmed["settlement"]["evidence"], "profile_completion");
+    assert_eq!(confirmed["operation"], pending["operation"]);
+    assert_eq!(confirmed["applied"], true);
+    tokio::time::advance(Duration::from_secs(121)).await;
+    error(&client, "visca_wait", resume).await;
+    assert_eq!(fake.writes(), [SET_ZOOM]);
+    server.shutdown().await.unwrap();
+    session.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn resumed_wait_can_observe_a_late_ack_without_replaying_the_move() {
+    let fake = FakeCamera::silent();
+    let session = session(&fake).await;
+    let server = server(&session);
+    let client = connect(server.clone(), Operator::default(), true).await;
+    let pending = call(&client, MOVE, set("admitted")).await;
+    sent(&fake, 1).await;
+    assert_eq!(pending["ack_observed"], false);
+    let args = json!({"operation":pending["operation"],"timeout_ms":50});
+    let (observed, ()) = tokio::join!(error(&client, "visca_wait", args.clone()), async {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        fake.push([0x90, 0x41, 0xff]);
+    });
+    assert_eq!(observed["status"], "observation_timeout");
+    assert_eq!(observed["ack_observed"], true);
+    assert_eq!(observed["applied"], false);
+    fake.push([0x90, 0x51, 0xff]);
+    let result = call(&client, "visca_wait", args).await;
+    assert_eq!(result["ack_observed"], true);
+    assert_eq!(result["applied"], true);
+    assert_eq!(fake.writes(), [SET_ZOOM]);
+    server.shutdown().await.unwrap();
+    session.close().await.unwrap();
+}
+
+async fn polling_camera(fake: &FakeCamera) -> (Session, ViscaServer) {
+    use grafton_visca_test_support::profile_fixtures::CombinedZoomTypedSupport;
+    let config = SessionConfig::from_compile_time::<CombinedZoomTypedSupport>().unwrap();
+    let session = Session::open(
+        fake.async_wire(),
+        &config,
+        TokioExecutor::from_current().unwrap(),
+    )
+    .await
+    .unwrap();
+    let service = ViscaServer::builder()
+        .camera("lectern", session.camera::<AnyProfile>(CAMERA).unwrap())
+        .access(Access::Control)
+        .build()
+        .unwrap();
+    (session, service)
+}
+
+#[tokio::test(start_paused = true)]
+async fn newer_motion_supersedes_unfinished_polled_settlement_and_an_older_drive_timer() {
+    let fake = FakeCamera::acking(1);
+    let (session, server) = polling_camera(&fake).await;
+    let client = connect(server.clone(), Operator::default(), true).await;
+    let first = call(&client, MOVE, set("applied")).await;
+    let mut old = Box::pin(error(&client, MOVE, drive(1000)));
+    tokio::select! {
+        _=sent(&fake,2)=>{},
+        _=&mut old=>panic!("timed drive ended before expiry"),
+    }
+    let mut host_move = session
+        .camera::<AnyProfile>(CAMERA)
+        .unwrap()
+        .zoom()
+        .set_position(grafton_visca::types::ZoomPosition::new(4096).unwrap())
+        .await
+        .unwrap();
+    host_move.applied().await.unwrap();
+    let superseded = old.await;
+    assert_eq!(superseded["status"], "superseded");
+    let wait = json!({"operation":first["operation"],"wait":"settled"});
+    let reply = error(&client, "visca_wait", wait).await;
+    assert_eq!(reply["status"], "superseded");
+    assert_eq!(reply["axes"], json!(["zoom"]));
+    assert_eq!(reply["applied"], true);
+    assert_eq!(
+        fake.writes(),
+        [SET_ZOOM, ZOOM_TELE, SET_ZOOM],
+        "an older timer cannot halt a newer host move"
+    );
+    server.shutdown().await.unwrap();
+    session.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn expiry_abandonment_and_shutdown_stop_the_drive_without_touching_other_axes() {
+    for reason in ["expired", "abandoned", "shutdown"] {
+        let fake = FakeCamera::acking(1);
+        let session = session(&fake).await;
+        let server = server(&session);
+        let client = connect(server.clone(), Operator::default(), true).await;
+        let mut action = Box::pin(client.call_tool(request(MOVE, drive(3000))));
+        tokio::select! {
+            _=sent(&fake,1)=>{},
+            _=&mut action=>panic!("drive ended early"),
+        }
+        let start = tokio::time::Instant::now();
+        match reason {
+            "expired" => {
+                let data = action.await.unwrap().structured_content.unwrap();
+                assert_eq!(data["stop_reason"], "expired");
+                assert_eq!(data["rest"], "unverified");
+                assert_eq!(data["halt_report"]["zoom"]["status"], "applied");
+                assert_eq!(data["halt_report"]["pan_tilt"]["status"], "not_requested");
+                assert_eq!(data["halt_report"]["focus"]["status"], "not_requested");
+                assert!(start.elapsed() >= Duration::from_millis(2900));
+            }
+            "abandoned" => drop(action),
+            _ => {
+                server.shutdown().await.unwrap();
+                drop(action);
+            }
+        }
+        sent(&fake, 2).await;
+        if reason != "expired" {
+            assert!(
+                start.elapsed() < Duration::from_secs(1),
+                "prompt STOP on {reason}"
+            );
+        }
+        tokio::time::advance(Duration::from_secs(5)).await;
+        server.shutdown().await.unwrap();
+        assert_eq!(fake.writes(), [ZOOM_TELE, ZOOM_STOP], "{reason}");
+        session.close().await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn lost_drive_reply_still_gets_stop_and_a_partial_stop_is_never_reported_as_rest() {
+    let fake = FakeCamera::new(|frame, reply| match frame {
+        ZOOM_TELE => {
+            reply.reply([0x90, 0x41, 0xff]);
+        }
+        ZOOM_STOP => {
+            reply.reply([0x90, 0x42, 0xff]).reply([0x90, 0x52, 0xff]);
+        }
+        _ => panic!("unexpected frame {frame:?}"),
+    });
+    let camera = session(&fake).await;
+    let service = server(&camera);
+    let client = connect(service.clone(), Operator::default(), false).await;
+    let reply = error(&client, MOVE, drive(500)).await;
+    assert_eq!(reply["status"], "unconfirmed");
+    assert_eq!(reply["applied"], false);
+    assert_eq!(reply["halt_report"]["zoom"]["status"], "applied");
+    assert_eq!(reply["rest"], "unverified");
+    assert_eq!(fake.writes(), [ZOOM_TELE, ZOOM_STOP]);
+    service.shutdown().await.unwrap();
+    camera.close().await.unwrap();
+
+    let fake = FakeCamera::new(|frame, reply| {
+        if frame == ZOOM_STOP {
+            reply.reply([0x90, 0x60, 0x41, 0xff]);
+        } else {
+            reply.reply([0x90, 0x41, 0xff]).reply([0x90, 0x51, 0xff]);
+        }
+    });
+    let camera = session(&fake).await;
+    let service = server(&camera);
+    let client = connect(service.clone(), Operator::default(), false).await;
+    let reply = error(&client, "visca_stop_all", json!({})).await;
+    assert_eq!(reply["status"], "partial_failure");
+    assert_eq!(reply["halt_report"]["pan_tilt"]["status"], "applied");
+    assert_eq!(reply["halt_report"]["focus"]["status"], "applied");
+    assert_eq!(reply["halt_report"]["zoom"]["status"], "error");
+    assert_eq!(reply["rest"], "unverified");
+    assert_eq!(fake.writes(), [PT_STOP, ZOOM_STOP, FOCUS_STOP]);
+    service.shutdown().await.unwrap();
+    camera.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_has_reserved_capacity_while_an_operation_waits() {
+    let fake = FakeCamera::new(|frame, reply| {
+        if frame == SET_ZOOM {
+            reply.reply([0x90, 0x41, 0xff]);
+        } else {
+            reply.reply([0x90, 0x42, 0xff]).reply([0x90, 0x52, 0xff]);
+        }
+    });
+    let cfg = SessionConfig::from_compile_time::<PtzOpticsG2>()
+        .unwrap()
+        .with_admission_capacity(1.try_into().unwrap());
+    let session = Session::open(
+        fake.async_wire(),
+        &cfg,
+        TokioExecutor::from_current().unwrap(),
+    )
+    .await
+    .unwrap();
+    let server = server(&session);
+    let client = connect(server.clone(), Operator::default(), false).await;
+    let mut ongoing = Box::pin(client.call_tool(request(MOVE, set("applied"))));
+    tokio::select! {
+        _=sent(&fake,1)=>{},
+        _=&mut ongoing=>panic!("no application reply yet"),
+    }
+    error(&client, "visca_power", json!({"action":"on"})).await;
+    let halt = call(&client, "visca_stop_all", json!({})).await;
+    assert_eq!(halt["status"], "completed");
+    assert_eq!(fake.writes(), [SET_ZOOM, PT_STOP, ZOOM_STOP, FOCUS_STOP]);
+    drop(ongoing);
+    server.shutdown().await.unwrap();
+    session.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_an_operation_requests_command_cancel_without_claiming_rest() {
+    let fake = FakeCamera::new(|frame, reply| match frame {
+        SET_ZOOM => {
+            reply.reply([0x90, 0x41, 0xff]);
+        }
+        [0x81, 0x21, 0xff] => {
+            reply.reply([0x90, 0x61, 0x04, 0xff]);
+        }
+        _ => panic!("unexpected write {frame:?}"),
+    });
+    let (session, server) = polling_camera(&fake).await;
+    let client = connect(server.clone(), Operator::default(), true).await;
+    let pending = call(&client, MOVE, set("admitted")).await;
+    sent(&fake, 1).await;
+    let params = json!({"operation":pending["operation"]});
+    let first = error(&client, "visca_wait", params.clone());
+    let second = error(&client, "visca_wait", params.clone());
+    tokio::pin!(first, second);
+    tokio::select! {
+        _=&mut first=>panic!("move has no completion"),
+        _=&mut second=>panic!("move has no completion"),
+        _=tokio::time::sleep(Duration::from_millis(5))=>{},
+    }
+    let cancelled = timeout(
+        Duration::from_millis(500),
+        call(&client, "visca_cancel", params),
+    )
+    .await
+    .expect("cancel must bypass every queued observer");
+    assert_eq!(cancelled["outcome"], "cancelled");
+    assert_eq!(cancelled["rest"], "unverified");
+    for interrupted in [first.await, second.await] {
+        assert_eq!(interrupted["status"], "observation_interrupted");
+        assert_eq!(interrupted["operation"], pending["operation"]);
+        assert_eq!(interrupted["error"]["recovery"], "wait_again");
+    }
+    assert_eq!(fake.writes(), [SET_ZOOM, &[0x81, 0x21, 0xff][..]]);
+    server.shutdown().await.unwrap();
+    session.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn polled_settlement_and_motion_are_stability_evidence_only() {
+    let fake = FakeCamera::new(|frame, reply| match frame {
+        SET_ZOOM => {
+            reply.reply([0x90, 0x41, 0xff]).reply([0x90, 0x51, 0xff]);
+        }
+        READ_ZOOM => {
+            reply.reply([0x90, 0x50, 0x02, 0, 0, 0, 0xff]);
+        }
+        _ => panic!("unexpected write {frame:?}"),
+    });
+    let (session, server) = polling_camera(&fake).await;
+    let client = connect(server.clone(), Operator::default(), true).await;
+    let settled = call(&client, MOVE, set("settled")).await;
+    assert_eq!(settled["settlement"]["evidence"], "observed_stable");
+    assert_eq!(settled["settlement"]["axes"], json!(["zoom"]));
+    for action in ["is_moving", "wait_until_idle"] {
+        let observed = call(
+            &client,
+            "visca_motion",
+            json!({"action":action,"axes":["zoom"]}),
+        )
+        .await;
+        assert_eq!(observed["moving"], false);
+        assert_eq!(observed["evidence"], "position_samples");
+    }
+    let actual = call(
+        &client,
+        "visca_read",
+        json!({"noun":"zoom","property":"position"}),
+    )
+    .await;
+    assert_eq!(actual["value"], 8192, "the camera can be stable elsewhere");
+    assert_eq!(
+        fake.writes()
+            .iter()
+            .filter(|w| w.as_slice() == SET_ZOOM)
+            .count(),
+        1
+    );
+    server.shutdown().await.unwrap();
+    session.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn sony_drives_use_the_matching_high_resolution_stop_and_button_release() {
+    let fake = FakeCamera::visca(|_, answer| {
+        answer.reply([0x90, 0x41, 0xff]).reply([0x90, 0x51, 0xff]);
+    });
+    let config = SessionConfig::new(ProfileId::SonyFr7.spec().unwrap());
+    let session = Session::open(
+        fake.async_wire(),
+        &config,
+        TokioExecutor::from_current().unwrap(),
+    )
+    .await
+    .unwrap();
+    let server = ViscaServer::builder()
+        .camera("fr7", session.camera::<AnyProfile>(CAMERA).unwrap())
+        .access(Access::Control)
+        .build()
+        .unwrap();
+    let client = connect(server.clone(), Operator::default(), true).await;
+    for (tool, axis, action) in [
+        (
+            "visca_zoom",
+            "zoom",
+            json!({"action":"tele_high_resolution","speed":32766,"duration_ms":500}),
+        ),
+        (
+            "visca_focus",
+            "focus",
+            json!({"action":"push_auto_focus_press","duration_ms":500}),
+        ),
+    ] {
+        let reply = call(&client, tool, action).await;
+        assert_eq!(reply["stop_reason"], "expired");
+        assert_eq!(reply["halt_report"][axis]["status"], "applied");
+    }
+    assert_eq!(
+        fake.take_payloads(),
+        [
+            vec![0x81, 1, 0x7e, 4, 0x17, 2, 7, 15, 15, 14, 0xff],
+            vec![0x81, 1, 0x7e, 4, 0x17, 0, 0, 0, 0, 0, 0xff],
+            vec![0x81, 1, 0x7e, 4, 0x58, 1, 0xff],
+            vec![0x81, 1, 0x7e, 4, 0x58, 0, 0xff],
+        ]
+    );
+    // Explicit STOP during a hold must also release it. Zoom retains its
+    // own last drive family across an unrelated focus operation.
+    let mut held = Box::pin(error(
+        &client,
+        "visca_focus",
+        json!({"action":"push_auto_focus_press","duration_ms":5000}),
+    ));
+    tokio::select! {
+        _ = sent(&fake,1) => {},
+        _ = &mut held => panic!("drive ended early"),
+    }
+    let report = call(&client, "visca_stop_all", json!({})).await;
+    assert_eq!(report["halt_report"]["focus"]["status"], "applied");
+    assert_eq!(held.await["status"], "superseded");
+    let frames = fake.take_payloads();
+    assert_eq!(
+        frames.len(),
+        4,
+        "the original timer must not release a second time"
+    );
+    assert_eq!(frames[2], [0x81, 1, 0x7e, 4, 0x17, 0, 0, 0, 0, 0, 0xff]);
+    assert_eq!(frames[3], [0x81, 1, 0x7e, 4, 0x58, 0, 0xff]);
+
+    let reply = call(
+        &client,
+        "visca_focus",
+        json!({"action":"far","duration_ms":500}),
+    )
+    .await;
+    assert_eq!(reply["halt_report"]["focus"]["status"], "applied");
+    assert_eq!(
+        fake.take_payloads(),
+        [vec![0x81, 1, 4, 8, 2, 0xff], FOCUS_STOP.to_vec()]
+    );
+    server.shutdown().await.unwrap();
+    session.close().await.unwrap();
+}

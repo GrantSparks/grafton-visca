@@ -584,9 +584,9 @@ base using the same pinned toolchain. CI uploads the two listings and their
 diff as artifacts; generated listings are never committed. Release tags retain
 the source needed to reproduce each release's API.
 
-Three surfaces are compared: `blocking` includes the bare no-default-features
-surface, `async` includes the async surface, and `all-features` covers the
-serial transports, ecosystem derives and smol adapter. `--simplified` removes
+The five surfaces include `blocking` (also covers the bare no-default-features
+surface), `async`, `mcp`, `mcp-http` and `all-features`. The last covers serial
+transports, ecosystem derives and the smol adapter. `--simplified` removes
 blanket implementations while retaining auto traits such as `Send` and `Sync`.
 Hidden macro adapters remain covered by downstream compile contracts.
 
@@ -595,7 +595,7 @@ To reproduce the comparison locally:
 ```bash
 cargo +1.98.0 install cargo-public-api --version 0.52.0 --locked
 base="$(git merge-base HEAD origin/main)"
-for surface in blocking async all-features; do
+for surface in blocking async mcp mcp-http all-features; do
   bash .github/scripts/check-public-api.sh "$base" "$surface"
 done
 ```
@@ -604,7 +604,10 @@ The script writes `base.txt`, `head.txt` and `changes.diff` under
 `target/public-api/<surface>/`. It builds the base from a temporary source
 archive and removes that archive afterward. Feature arguments are selected from
 each source tree: the async comparison retains `dyn-api` for older bases that
-have it, while current heads use `runtime-tokio` alone. Both builds use
+have it, while current heads use `runtime-tokio` alone. A base that predates
+MCP uses Tokio and its available schema support. Check MCP discovery against
+the control table and run the client contracts in `tests/integration/mcp/`
+when changing the camera vocabulary or MCP interfaces. Both builds use
 `nightly-2026-08-26`; when changing that pin, update the workflow and script
 together. API drift without a `CHANGELOG.md` hunk fails the comparison. An
 intended change needs a caller-visible changelog entry and review of the

@@ -1351,6 +1351,8 @@ impl OperationObservation {
 
 #[derive(Debug)]
 pub(crate) struct DiagnosticSubscription {
+    #[cfg(feature = "mcp")]
+    gap: Arc<AtomicBool>,
     receiver: flume::Receiver<DiagnosticEvent>,
     lifecycle: Arc<boundary::OwnerLifecycle>,
     #[cfg(feature = "blocking")]
@@ -1360,6 +1362,14 @@ pub(crate) struct DiagnosticSubscription {
 }
 
 impl DiagnosticSubscription {
+    /// Signal lost evidence to consumers maintaining a resource snapshot.
+    /// Each subscription has its own loss flag. The aggregate owner metric
+    /// also counts unrelated observers that may have stopped reading.
+    #[cfg(feature = "mcp")]
+    pub(crate) fn take_gap(&self) -> bool {
+        self.gap.swap(false, Ordering::Relaxed)
+    }
+
     pub(crate) fn try_recv(&self) -> Option<DiagnosticEvent> {
         self.receiver.try_recv().ok()
     }
@@ -1428,6 +1438,8 @@ impl DiagnosticSubscription {
 
 #[derive(Debug)]
 struct DiagnosticSubscriber {
+    #[cfg(feature = "mcp")]
+    gap: Arc<AtomicBool>,
     sender: flume::Sender<DiagnosticEvent>,
 }
 
@@ -1952,6 +1964,12 @@ impl OwnerState {
     /// the owner can deliver it to diagnostic subscribers.
     #[cfg(any(feature = "async", feature = "blocking"))]
     pub(crate) fn record_dropped_staged_diagnostics(&mut self, count: u64) {
+        #[cfg(feature = "mcp")]
+        if count > 0 {
+            for subscriber in self.diagnostic_subscribers.values() {
+                subscriber.gap.store(true, Ordering::Relaxed);
+            }
+        }
         self.metrics.dropped_staged_diagnostics = self
             .metrics
             .dropped_staged_diagnostics
@@ -2336,9 +2354,19 @@ impl OwnerState {
             &self.diagnostic_subscribers,
         );
         let (sender, receiver) = flume::bounded(usize::from(event_capacity.value()));
-        self.diagnostic_subscribers
-            .insert(id, DiagnosticSubscriber { sender });
+        #[cfg(feature = "mcp")]
+        let gap = Arc::new(AtomicBool::new(false));
+        self.diagnostic_subscribers.insert(
+            id,
+            DiagnosticSubscriber {
+                sender,
+                #[cfg(feature = "mcp")]
+                gap: Arc::clone(&gap),
+            },
+        );
         Ok(DiagnosticSubscription {
+            #[cfg(feature = "mcp")]
+            gap,
             receiver,
             lifecycle,
             #[cfg(feature = "blocking")]
@@ -2604,6 +2632,8 @@ impl OwnerState {
             match subscriber.sender.try_send(event) {
                 Ok(()) => {}
                 Err(flume::TrySendError::Full(_)) => {
+                    #[cfg(feature = "mcp")]
+                    subscriber.gap.store(true, Ordering::Relaxed);
                     self.metrics.dropped_diagnostic_events =
                         self.metrics.dropped_diagnostic_events.saturating_add(1);
                 }

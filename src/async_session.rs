@@ -229,6 +229,13 @@ crate::camera_core::camera_core! {
     await: [.await],
 }
 
+// MCP also accepts a camera view without its owning Session. Use the exact
+// same preparation, receipts and diagnostic stream as the asynchronous facade.
+#[cfg(feature = "mcp")]
+pub(crate) fn camera_owner(camera: &Camera) -> &AsyncOwnerHandle {
+    &camera.core().owner
+}
+
 crate::camera_facade::camera_facade! {
     core: AsyncCameraCore,
     owner: AsyncOwnerHandle,

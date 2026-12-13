@@ -157,6 +157,25 @@ pub(super) struct AdmissionExpiry {
     lane: Lane,
 }
 
+impl AdmissionExpiry {
+    fn new<T: TerminalLane>(request: &LaneRequest<T>, deadline: Instant) -> Self {
+        Self {
+            validity: AdmissionValidity::until(deadline),
+            target: request.context().target,
+            lane: request.lane(),
+        }
+    }
+
+    /// Only the winner of the caller/owner race records the rejection.
+    pub(super) fn withdraw(&self, core: &OwnerHandleCore, error: Error) -> Result<(), Error> {
+        if !self.validity.expire_before_admission() {
+            return Ok(());
+        }
+        core.record_pre_admission_rejection(self.target, self.lane, &error);
+        Err(error)
+    }
+}
+
 /// One admission a caller enqueued, awaiting the owner's reply.
 ///
 /// It turns that reply into the receipt core, so both owner shells build
@@ -175,11 +194,11 @@ impl<T: TerminalLane> PendingAdmission<T> {
     }
 
     /// Settles a caller deadline that expired while the admission was
-    /// queued; see [`OwnerHandleCore::expire_admission`]. An admission
-    /// without a deadline never expires.
+    /// queued. An admission without a deadline never expires. If the
+    /// owner won the race its reply remains authoritative.
     pub(super) fn expire(&self, core: &OwnerHandleCore) -> Result<(), Error> {
         match &self.expiry {
-            Some(expiry) => core.expire_admission(expiry),
+            Some(expiry) => expiry.withdraw(core, Error::admission_timeout()),
             None => Ok(()),
         }
     }
@@ -374,17 +393,31 @@ enum AdmissionBoundaryClaim {
 
 /// The shared pre-admission claim for bounded submissions and halts.
 #[derive(Debug)]
-pub(super) struct BoundaryClaim(AdmissionValidity);
+pub(super) struct BoundaryClaim {
+    validity: AdmissionValidity,
+    #[cfg(feature = "mcp")]
+    guard: Option<Box<super::DriveGuard>>,
+}
 
 impl From<AdmissionValidity> for BoundaryClaim {
     fn from(validity: AdmissionValidity) -> Self {
-        Self(validity)
+        Self {
+            validity,
+            #[cfg(feature = "mcp")]
+            guard: None,
+        }
     }
 }
 
 impl BoundaryClaim {
+    #[cfg(feature = "mcp")]
+    pub(super) fn with_guard(mut self, guard: Option<super::DriveGuard>) -> Self {
+        self.guard = guard.map(Box::new);
+        self
+    }
+
     pub(super) const fn deadline(&self) -> Instant {
-        self.0.deadline()
+        self.validity.deadline()
     }
 
     fn ensure_observed(
@@ -395,7 +428,7 @@ impl BoundaryClaim {
             // A caller-expired boundary already reported its rejection.
             return Err(AdmissionRejection {
                 error: Error::CommandCancelled,
-                record: pending.is_none_or(|claim| claim.0.expire_before_admission()),
+                record: pending.is_none_or(|claim| claim.validity.expire_before_admission()),
             });
         }
         Ok(())
@@ -407,7 +440,17 @@ impl BoundaryClaim {
         now: Instant,
     ) -> Result<crate::runtime::engine::NonZeroDuration, AdmissionRejection> {
         Self::ensure_observed(reply, Some(self))?;
-        match self.0.claim_for_admission(now) {
+        // An expiry is a conditional axis halt. This runs in the serialized
+        // owner turn immediately before the halt fence, so an overlapping
+        // admission (including from a host view) cannot race the check.
+        #[cfg(feature = "mcp")]
+        if let Some(guard) = &self.guard {
+            guard.check().map_err(|error| AdmissionRejection {
+                error,
+                record: false,
+            })?;
+        }
+        match self.validity.claim_for_admission(now) {
             AdmissionClaim::Claimed { remaining } => Ok(remaining),
             expired @ (AdmissionClaim::ExpiredHere | AdmissionClaim::ExpiredElsewhere) => {
                 Err(AdmissionRejection {
@@ -1124,6 +1167,28 @@ impl OwnerHandleCore {
         self.enqueue_with_reply(request.into(), validity, AdmissionReplySink::Request)
     }
 
+    /// A drive needs the same generation stamp as targeted motion for
+    /// conditional STOP, even though it has no settlement observation.
+    #[cfg(feature = "mcp")]
+    pub(super) fn enqueue_drive(
+        &self,
+        request: LaneRequest<CommandOutcome>,
+        motion: MotionEffect,
+        deadline: Instant,
+    ) -> Result<
+        (
+            AdmissionExpiry,
+            QueuedAdmission<CommandOutcome, AdmittedOperation>,
+        ),
+        Error,
+    > {
+        let expiry = AdmissionExpiry::new(&request, deadline);
+        let queued = self.enqueue_with_reply(request, Some(expiry.validity.clone()), |reply| {
+            AdmissionReplySink::Operation { motion, reply }
+        })?;
+        Ok((expiry, queued))
+    }
+
     fn enqueue_with_reply<T: TerminalLane, R>(
         &self,
         request: LaneRequest<T>,
@@ -1220,36 +1285,13 @@ impl OwnerHandleCore {
             self.record_pre_admission_rejection(target, lane, &error);
             return Err(error);
         }
-        let validity = AdmissionValidity::until(deadline);
-        let (completion, reply) = self.enqueue_admission(request, Some(validity.clone()))?;
+        let expiry = AdmissionExpiry::new(&request, deadline);
+        let (completion, reply) = self.enqueue_admission(request, Some(expiry.validity.clone()))?;
         Ok(PendingAdmission {
             completion,
             reply,
-            expiry: Some(AdmissionExpiry {
-                validity,
-                target,
-                lane,
-            }),
+            expiry: Some(expiry),
         })
-    }
-
-    /// Settle a caller deadline that expired while its admission was queued.
-    ///
-    /// Returns the admission timeout when the caller won the race. `Ok(())`
-    /// means the owner claimed the boundary first: its reply is authoritative,
-    /// and waiting for it preserves normal post-admission observer-detach
-    /// semantics instead of leaving an admitted request behind a returned
-    /// timeout.
-    fn expire_admission(&self, expiry: &AdmissionExpiry) -> Result<(), Error> {
-        if !expiry.validity.expire_before_admission() {
-            return Ok(());
-        }
-        let error = Error::admission_timeout();
-        // Winning `expire_before_admission` is the sole caller-side
-        // linearization point for this rejection. The owner observes
-        // `ExpiredElsewhere` and deliberately does not record it again.
-        self.record_pre_admission_rejection(expiry.target, expiry.lane, &error);
-        Err(error)
     }
 
     /// Reports a compact rejection without creating any admission-owned state.

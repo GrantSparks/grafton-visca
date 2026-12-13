@@ -1,4 +1,4 @@
-//! Profile-aware construction of the typed pan/tilt STOP request.
+//! Profile-aware selection and construction of typed STOP requests.
 //!
 //! The pan/tilt `stop()` noun and halt preparation share this profile-aware
 //! speed selection.
@@ -21,6 +21,7 @@ impl StopCommand {
             Self::PanTiltStop => pan_tilt_stop_request(profile).map(|_| ()),
             Self::ZoomStop => ZoomStop.validate(profile),
             Self::FocusStop => FocusStop.validate(profile),
+            Self::PushAfRelease => crate::request::builtin::PushAfRelease.validate(profile),
             Self::Fr7ZoomHighResolutionStop => {
                 crate::command::Fr7ZoomHighResolutionStop.validate(profile)
             }
@@ -28,19 +29,47 @@ impl StopCommand {
     }
 }
 
-/// Validated STOP encodings that share one reserve slot per axis.
+/// A primary STOP and, where supported, an alternate encoding for the
+/// same physical axis. Both use a single control-reserve slot.
+#[cfg(any(feature = "blocking", feature = "async"))]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StopPath {
+    pub(crate) primary: StopCommand,
+    pub(crate) alternate: Option<StopCommand>,
+}
+
+/// Validated STOP encodings in the same order as HaltReport.
 #[derive(Debug, Clone, Copy, Default)]
 #[cfg(any(feature = "blocking", feature = "async"))]
 pub(crate) struct StopPaths {
-    pub(crate) pan_tilt: Option<StopCommand>,
-    pub(crate) zoom: Option<StopCommand>,
-    pub(crate) zoom_high_resolution: Option<StopCommand>,
-    pub(crate) focus: Option<StopCommand>,
+    pub(crate) pan_tilt: Option<StopPath>,
+    pub(crate) zoom: Option<StopPath>,
+    pub(crate) focus: Option<StopPath>,
 }
 
 #[cfg(any(feature = "blocking", feature = "async"))]
 impl StopPaths {
-    pub(crate) const fn rows(self) -> [Option<StopCommand>; 3] {
+    pub(crate) fn for_profile(profile: &ProfileSpec) -> Self {
+        use StopCommand::*;
+        let path = |primary: StopCommand, alternate: Option<StopCommand>| {
+            let alternate = alternate.filter(|s| s.validate(profile).is_ok());
+            if primary.validate(profile).is_ok() {
+                Some(StopPath { primary, alternate })
+            } else {
+                alternate.map(|primary| StopPath {
+                    primary,
+                    alternate: None,
+                })
+            }
+        };
+        Self {
+            pan_tilt: path(PanTiltStop, None),
+            zoom: path(ZoomStop, Some(Fr7ZoomHighResolutionStop)),
+            focus: path(FocusStop, Some(PushAfRelease)),
+        }
+    }
+
+    pub(crate) const fn rows(self) -> [Option<StopPath>; 3] {
         [self.pan_tilt, self.zoom, self.focus]
     }
 

@@ -1,5 +1,10 @@
 //! Runtime-neutral async owner actor and its handle over the shared boundary.
 
+#[cfg(feature = "mcp")]
+mod drive;
+#[cfg(feature = "mcp")]
+pub(crate) use drive::DriveGuard;
+
 #[cfg(all(test, any(feature = "runtime-tokio", feature = "runtime-smol")))]
 use super::TransmissionMeta;
 use std::{
@@ -219,6 +224,11 @@ pub(crate) struct AsyncOwnerHandle {
 }
 
 impl AsyncOwnerHandle {
+    #[cfg(feature = "mcp")]
+    pub(crate) fn same_session(&self, other: &Self) -> bool {
+        self.core.admissions.same_channel(&other.core.admissions)
+    }
+
     /// The terminal verdict already published if spawning dropped the actor.
     pub(crate) fn terminal_error(&self) -> Option<Error> {
         self.core.terminal_error()

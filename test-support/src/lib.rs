@@ -28,3 +28,6 @@ pub mod profile_fixtures;
 pub mod retry_requests;
 #[path = "../../src/test_support/source_scan.rs"]
 pub mod source_scan;
+
+#[cfg(feature = "mcp")]
+pub use jsonschema;

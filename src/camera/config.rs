@@ -507,7 +507,7 @@ pub(crate) enum ConnectionTransport {
 #[cfg(any(feature = "async", feature = "blocking"))]
 impl ConnectionTransport {
     /// The already-resolved endpoint or serial device path.
-    #[cfg(all(test, feature = "serde", feature = "blocking"))]
+    #[cfg(any(feature = "mcp", all(test, feature = "serde", feature = "blocking")))]
     pub(crate) fn endpoint(&self) -> String {
         match self {
             Self::Network(network) => network.endpoint.to_string(),

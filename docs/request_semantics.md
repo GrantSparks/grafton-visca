@@ -140,7 +140,7 @@ inquiries retain the index under both decoder entry points (#974).
 | `FocusNearLimit` | Plain | — |
 | `FocusLock` | Plain | Set `FocusLock` |
 | `PushAfPress` | AppliedOnly — `Focus` | — |
-| `PushAfRelease` | AppliedOnly — `Focus` | — |
+| `PushAfRelease` | AppliedOnly STOP — `Focus` | — |
 | `PresetRecall` | Targeted — profile-selected exact axes | — |
 | `PresetRecallSpeed` | Plain | Set `PresetsRecallSpeed` |
 | `PresetSet` | Plain | — |
@@ -425,7 +425,8 @@ Iris and ND filter are different: each command physically repositions a lens
 or filter, VISCA cancellation applies to the in-flight actuation, and the
 result has a meaningful finite end state.  They are targeted on their own
 axes.  Push-AF press/release starts/stops focus actuation but has no requested
-focus target, so it is applied-only on `Focus`.
+focus target, so it is applied-only on `Focus`. Release has STOP authority
+and shares the focus reserve with the manual drive STOP.
 
 `MenuNavigate` is an exception to menu configuration: with the on-screen menu
 closed, its wire command is a continuous physical pan/tilt drive. It is therefore

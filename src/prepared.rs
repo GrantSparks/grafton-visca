@@ -561,7 +561,7 @@ where
         .motion_axes()
         .map(|axes| crate::runtime::engine::MotionEffect { axes });
     Ok(PreparedCommand {
-        wire: PreparedWire::Owned(prepare_zoom_drive(wire, registration, reply_shape)?),
+        wire: PreparedWire::Owned(prepare_drive(wire, registration, reply_shape)?),
         context,
         reply_shape,
         not_executable,
@@ -663,7 +663,7 @@ where
     context.requires_extended_pan_tilt_speed = lowered.requires_extended_pan_tilt_speed;
     context.pan_tilt_drive = lowered.pan_tilt_drive;
     Ok(PreparedOperation {
-        wire: PreparedWire::Owned(prepare_zoom_drive(wire, registration, reply_shape)?),
+        wire: PreparedWire::Owned(prepare_drive(wire, registration, reply_shape)?),
         context,
         reply_shape,
         not_executable,
@@ -688,31 +688,36 @@ where
     prepare_operation::<K, _>(operation, registration, tuning, ClassSelection::Request)
 }
 
-fn prepare_zoom_drive(
+fn prepare_drive(
     wire: EncodedMessage,
     registration: &crate::TargetRegistration,
     reply_shape: CommandReply,
 ) -> Result<EncodedMessage> {
-    use crate::{command::semantics::StopCommand, runtime::engine::ZoomDriveFamily};
+    use crate::runtime::engine::DriveFamily;
 
     let address = registration.slot().camera().to_address_byte();
-    let Some(family) = ZoomDriveFamily::classify(wire.as_bytes(), address) else {
+    let Some(family) = DriveFamily::classify(wire.as_bytes(), address) else {
         return Ok(wire);
     };
-    // Apply the reviewed dual-family protocol only where the high-resolution
-    // STOP is available. Other profiles can give the same bytes a custom meaning.
-    if StopCommand::Fr7ZoomHighResolutionStop
+    // Do not reinterpret bytes for profiles without this alternate STOP.
+    if family
+        .alternate_stop()
         .validate(registration.profile())
         .is_err()
     {
         return Ok(wire);
     }
     if reply_shape != CommandReply::AckThenCompletion {
+        // Keep the existing raw reply contract. Only ACK-bearing focus
+        // commands participate in the alternate release selection.
+        if family.axis() == AffectedAxes::FOCUS {
+            return Ok(wire);
+        }
         return Err(Error::InvalidRequest {
             reason: "FR7 continuous zoom drives require AckThenCompletion replies".into(),
         });
     }
-    Ok(wire.with_zoom_drive_family(family))
+    Ok(wire.with_drive_family(family))
 }
 
 fn encode<R: Request + ?Sized, T>(
@@ -5013,14 +5018,31 @@ mod tests {
     }
 }
 
+/// Keep the alternative encoding with the request whose admission owns it.
+#[cfg(any(feature = "async", feature = "blocking"))]
+#[derive(Debug)]
+pub(crate) struct PreparedStop {
+    pub(crate) request: LaneRequest<CommandOutcome>,
+    pub(crate) alternate: Option<Arc<EncodedMessage>>,
+}
+
+#[cfg(all(test, any(feature = "async", feature = "blocking")))]
+impl From<RuntimeRequest> for PreparedStop {
+    fn from(request: RuntimeRequest) -> Self {
+        Self {
+            request: request.into(),
+            alternate: None,
+        }
+    }
+}
+
 /// Three independent typed STOPs, lowered before entering the owner boundary.
 #[cfg(any(feature = "async", feature = "blocking"))]
 #[derive(Debug)]
 pub(crate) struct PreparedHalt {
     pub(crate) target: TargetSlot,
     pub(crate) axes: Option<AffectedAxes>,
-    pub(crate) requests: [Option<Result<LaneRequest<CommandOutcome>>>; 3],
-    pub(crate) zoom_high_resolution: Option<Result<LaneRequest<CommandOutcome>>>,
+    pub(crate) requests: [Option<Result<PreparedStop>>; 3],
     pub(crate) budget: Duration,
 }
 
@@ -5028,6 +5050,35 @@ pub(crate) struct PreparedHalt {
 pub(crate) fn prepare_halt(
     registration: &crate::TargetRegistration,
     tuning: ValidatedTuning,
+) -> PreparedHalt {
+    prepare_halt_for(registration, tuning, None)
+}
+
+/// A timed drive must be able to stop its own axis before it may be admitted.
+#[cfg(feature = "mcp")]
+pub(crate) fn prepare_drive_halt(
+    registration: &crate::TargetRegistration,
+    tuning: ValidatedTuning,
+    stop: crate::command::semantics::StopCommand,
+) -> Result<PreparedHalt> {
+    stop.validate(registration.profile())?;
+    let halt = prepare_halt_for(registration, tuning, Some(stop.axes()));
+    if halt.axes.is_none() {
+        return Err(Error::FeatureNotSupported {
+            feature: "matching drive STOP",
+        });
+    }
+    for prepared in halt.requests.iter().flatten() {
+        prepared.as_ref().map_err(Clone::clone)?;
+    }
+    Ok(halt)
+}
+
+#[cfg(any(feature = "async", feature = "blocking"))]
+fn prepare_halt_for(
+    registration: &crate::TargetRegistration,
+    tuning: ValidatedTuning,
+    selected: Option<AffectedAxes>,
 ) -> PreparedHalt {
     let target = registration.slot();
     let profile = registration.profile();
@@ -5061,6 +5112,12 @@ pub(crate) fn prepare_halt(
             StopCommand::FocusStop => {
                 prepare_operation(&FocusStop, registration, tuning, ClassSelection::Request)
             }
+            StopCommand::PushAfRelease => prepare_operation(
+                &crate::request::builtin::PushAfRelease,
+                registration,
+                tuning,
+                ClassSelection::Request,
+            ),
             StopCommand::Fr7ZoomHighResolutionStop => prepare_operation(
                 &crate::command::Fr7ZoomHighResolutionStop,
                 registration,
@@ -5072,18 +5129,21 @@ pub(crate) fn prepare_halt(
     let paths = profile.stop_paths();
     let mut axes: Option<AffectedAxes> = None;
     let requests = paths.rows().map(|path| {
-        path.map(|stop| {
-            let axis = stop.axes();
-            axes = Some(axes.map_or(axis, |old| old.union(axis)));
-            prepare_stop(stop)
-        })
+        let path = path.filter(|p| selected.is_none_or(|axes| axes.contains(p.primary.axes())))?;
+        let axis = path.primary.axes();
+        axes = Some(axes.map_or(axis, |old| old.union(axis)));
+        Some(prepare_stop(path.primary).and_then(|request| {
+            let alternate = path
+                .alternate
+                .map(|stop| prepare_stop(stop).map(|r| Arc::clone(r.wire())))
+                .transpose()?;
+            Ok(PreparedStop { request, alternate })
+        }))
     });
-    let zoom_high_resolution = paths.zoom_high_resolution.map(prepare_stop);
     PreparedHalt {
         target,
         axes,
         requests,
-        zoom_high_resolution,
         budget,
     }
 }

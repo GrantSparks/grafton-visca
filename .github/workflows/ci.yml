@@ -348,6 +348,8 @@ jobs:
         include:
           - name: blocking
           - name: async
+          - name: mcp
+          - name: mcp-http
           - name: all-features
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -387,6 +389,7 @@ jobs:
           case "${surface}" in
             blocking) flags=(--no-default-features --features blocking) ;;
             async) flags=(--no-default-features --features runtime-tokio) ;;
+            mcp | mcp-http) flags=(--no-default-features --features "${surface}") ;;
             all-features) flags=(--all-features) ;;
             *) exit 2 ;;
           esac

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The optional `mcp` feature adds the read-only-by-default `grafton-visca-mcp`
+  stdio server and `mcp::ViscaServer` for embedded rmcp hosts. Share named
+  cameras, inspect profile limits, opt into typed control and verify results
+  through tools, resources and prompts. Add `mcp-http` for loopback Streamable
+  HTTP or `test-utils` for a simulated rehearsal. See the
+  [MCP client guide](docs/mcp.md) (#1158).
+
+### Fixed
+
+- The shared owner treats Sony Push AF release as a focus STOP. A halt now
+  releases a held Push AF button when that was the last continuous focus
+  command that may have taken effect. Release uses the same reserved
+  admission and standard retry policy as other STOPs (#1158).
+
 ## [2.0.0] - 2026-11-19
 
 2.0 is a breaking upgrade from 1.x, with owner-backed sessions, matching

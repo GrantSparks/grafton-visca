@@ -5,7 +5,7 @@ set -euo pipefail
 base_ref="${1:?usage: check-public-api.sh BASE_REF SURFACE}"
 surface="${2:?usage: check-public-api.sh BASE_REF SURFACE}"
 case "${surface}" in
-    blocking | async | all-features) ;;
+    blocking | async | mcp | mcp-http | all-features) ;;
     *) echo "unknown public API surface: ${surface}" >&2; exit 2 ;;
 esac
 
@@ -25,14 +25,14 @@ generate() {
     local -a cargo_args
     case "${surface}" in
         blocking) cargo_args=(--no-default-features --features blocking) ;;
-        async)
+        async | mcp | mcp-http)
             # Generate each revision's complete async facade. Older revisions
             # expose runtime-profile views through dyn-api; the normal camera
             # surface includes those views after that feature is removed.
             # Read the exact source manifest rather than inferring the base's
             # features from HEAD or silently omitting the old dynamic API.
-            local async_features
-            async_features="$(python3 - "${source}/Cargo.toml" <<'PYFEATURES'
+            local selected_features
+            selected_features="$(python3 - "${source}/Cargo.toml" "${surface}" <<'PYFEATURES'
 import sys
 import tomllib
 
@@ -40,10 +40,23 @@ with open(sys.argv[1], "rb") as manifest:
     features = tomllib.load(manifest).get("features", {})
 if not isinstance(features, dict):
     raise TypeError("Cargo manifest features must be a table")
-print("runtime-tokio,dyn-api" if "dyn-api" in features else "runtime-tokio")
+surface = sys.argv[2]
+if surface != "async" and surface in features:
+    print(surface)
+elif surface == "mcp-http" and "mcp" in features:
+    print("mcp")
+else:
+    # Before MCP existed, compare the same runtime and serialization
+    # capabilities to isolate additions to the public MCP surface.
+    selected = ["runtime-tokio"]
+    if "dyn-api" in features:
+        selected.append("dyn-api")
+    if surface != "async" and "schemars" in features:
+        selected.append("schemars")
+    print(",".join(selected))
 PYFEATURES
 )"
-            cargo_args=(--no-default-features --features "${async_features}")
+            cargo_args=(--no-default-features --features "${selected_features}")
             ;;
         all-features) cargo_args=(--all-features) ;;
     esac

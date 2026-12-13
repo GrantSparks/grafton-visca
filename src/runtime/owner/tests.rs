@@ -727,6 +727,31 @@ mod metrics {
     const COMPLETION: Duration = Duration::from_millis(20);
     const INQUIRY: Duration = Duration::from_millis(15);
 
+    #[cfg(feature = "mcp")]
+    #[test]
+    fn diagnostic_gaps_are_consumed_once_by_the_affected_observers() {
+        use crate::observability::{DiagnosticCapacity, DiagnosticIgnoreReason};
+        let mut state = OwnerState::new(owner_policy(EnvelopeKind::Raw), Instant::now()).unwrap();
+        let (_, ends) = boundary::OwnerHandleCore::new(&state);
+        let slow = state
+            .subscribe_diagnostics(DiagnosticCapacity::MIN, ends.lifecycle.clone())
+            .unwrap();
+        let fast = state
+            .subscribe_diagnostics(DiagnosticCapacity::MAX, ends.lifecycle)
+            .unwrap();
+        let event = DiagnosticEvent::Ignored {
+            reason: DiagnosticIgnoreReason::MalformedFrame,
+        };
+        state.record(event);
+        state.record(event);
+        assert!(slow.take_gap());
+        assert!(!slow.take_gap());
+        assert!(!fast.take_gap());
+        state.record_dropped_staged_diagnostics(1);
+        assert!(slow.take_gap());
+        assert!(fast.take_gap());
+    }
+
     fn retrying() -> RetryPolicy {
         RetryPolicy {
             max_retries: 3,
@@ -1245,7 +1270,6 @@ mod metrics {
         let prepared = crate::prepared::PreparedHalt {
             target: TargetSlot::CAMERA_1,
             axes: Some(AffectedAxes::PAN_TILT),
-            zoom_high_resolution: None,
             requests: [None, None, None],
             budget: ACK,
         };
@@ -2079,7 +2103,6 @@ mod metrics {
         let prepared = crate::prepared::PreparedHalt {
             target: TargetSlot::CAMERA_1,
             axes: Some(crate::AffectedAxes::MOVEMENT),
-            zoom_high_resolution: None,
             requests: [
                 Some(Ok(stop.clone().into())),
                 Some(Ok(stop.clone().into())),
