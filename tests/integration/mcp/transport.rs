@@ -178,15 +178,26 @@ async fn rehearse(client: &Client) {
         discovery::validate(&json!(tool.output_schema), &reply);
         replies.push(reply);
     }
-    let [cameras, wide, caps, before, written, checked, stopped] = replies.as_slice() else {
-        panic!("expected the seven documented calls");
+    let [cameras, wide, caps, read_caps, before, written, checked, stopped] = replies.as_slice()
+    else {
+        panic!("expected the eight documented calls");
     };
     assert_eq!(cameras["cameras"].as_array().unwrap().len(), 2);
     assert_eq!(wide["camera"], "wide");
     assert_eq!(caps["group"], "zoom");
     let zoom = caps;
     assert_eq!(zoom["uri"], "visca://cameras/lectern/capabilities");
-    assert_eq!(zoom["properties"]["position"]["unit"], "position_code");
+    assert_eq!(read_caps["properties"]["position"]["unit"], "position_code");
+    assert_eq!(
+        read_caps["properties"]["position"]["example"],
+        written["next_call"]
+    );
+    assert_eq!(
+        zoom["actions"]["set_position"]["verification"],
+        written["verification"]
+    );
+    assert_eq!(zoom["actions"]["set_position"]["confirmation"], true);
+    assert_eq!(written["requested"], json!({"position":4096}));
     assert!(
         zoom["actions"]["set_position"]["input_schema"]["properties"]["position"]["maximum"]
             .as_u64()

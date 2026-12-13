@@ -45,24 +45,26 @@ transports. Inspect the results as you go.
 ```jsonl
 {"name":"visca_cameras","arguments":{}}
 {"name":"visca_capabilities","arguments":{"camera":"wide"}}
-{"name":"visca_capabilities","arguments":{"camera":"lectern","group":"zoom"}}
+{"name":"visca_capabilities","arguments":{"camera":"lectern","group":"zoom","action":"set_position"}}
+{"name":"visca_capabilities","arguments":{"camera":"lectern","group":"zoom","property":"position"}}
 {"name":"visca_read","arguments":{"camera":"lectern","group":"zoom","property":"position"}}
 {"name":"visca_set_zoom","arguments":{"camera":"lectern","position":4096}}
 {"name":"visca_read","arguments":{"camera":"lectern","group":"zoom","property":"position"}}
 ```
 
-1. Listing and capability inspection perform no camera I/O. Check `access`,
-   `nouns.zoom.properties.position.unit` and the range in
-   `nouns.zoom.actions.set_position.arguments.position` on **lectern**.
-   Proceed only if the action exists, the code is in range and the operator
-   wants the move.
-2. On a new simulator, the first inquiry returns `status: "fresh"` and
-   `value: 0`. The write returns `status: "applied"`. The second inquiry
-   returns `value: 4096` in `position_code` units. All three results identify
-   `lectern` and `visca://cameras/lectern/zoom`.
-3. Report the observed value and what remains unknown. The example verifies
-   a register value on lectern. It sends no frames to wide and makes no claim
-   about wide's physical state.
+1. The first four calls use the local registry. Check `access` and look up
+   `actions.set_position.input_schema.properties.position` in the third
+   reply. On this camera, it accepts codes from 0 through 16384. The fourth
+   reply describes the inquiry under `properties.position`. Proceed only
+   if the requested action is available and the position is in range.
+2. The first live inquiry on a new simulator returns `status: "fresh"`
+   and `value: 0`. The write returns `status: "applied"` and
+   `requested: {"position":4096}`. Its `next_call` is the final inquiry
+   shown above. The fresh result is `value: 4096` in `position_code` units.
+   These three results identify `lectern` and `visca://cameras/lectern/zoom`.
+3. A useful report would be “I requested zoom code 4096 on lectern and a
+   fresh inquiry returned 4096. I haven't verified physical rest or framing.
+   I checked wide's configured profile without contacting it.”
 
 If asked to stop lectern, use the separate urgent tool.
 
@@ -138,71 +140,91 @@ including STOP, even if the caller can see only one camera. Selection ends
 with the call. The server never broadcasts a request or substitutes a
 different target.
 
-Call `tools/list` and follow cursors. Tools include JSON input and output
-schemas, input examples and annotations. The number of tool names stays
-bounded as cameras are added. The caller's access and the selected profile
-determine which variants are available. Use the structured result in
-`structuredContent` or parse the first text block as JSON. A full mount
-also returns resource links for scoped results. Tools alone suffice for the
-entire example above.
+Call `tools/list` and follow each `nextCursor` until it is absent. A standalone
+server starts with discovery, reads, observation, urgent STOP and direct zoom
+when available. An embedded host may list its own tools first. Adding cameras
+extends the input schemas without creating camera-specific tool names.
 
-| Tool | Use |
+Each tool has a title, description, annotations, input and output schemas,
+and an example. Read the result from `structuredContent` or parse the first
+text block as JSON. A full mount also returns a resource link for a scoped
+result. The workflow above works with tools alone.
+
+### Find one action
+
+1. Call `visca_cameras` with `{}`. Select a visible `camera` by name. Check
+   its `profile`, `model`, numeric VISCA `target`, `access` and connection
+   `status`. Discovery uses the registered profile, including custom profiles.
+2. Call `visca_capabilities` with just `camera` for the compact index.
+   Each entry in `groups` has a resource `uri`, a list of readable `properties`
+   and an `actions` map from the action to its actual tool name. For example,
+   `groups.zoom.actions.set_position` is `visca_set_zoom` on a controllable
+   G2. An absent action is unavailable to this caller on this camera.
+3. Add `group` to see that group's details. Add either `action` or `property`
+   to inspect just one entry. The response has `group`, `actions` and
+   `properties` at the top level. Each entry includes a complete `example`
+   with the tool's `name` and `arguments`. Use its `input_schema` to check
+   required fields, types, units, ranges, excluded values and combinations.
+   The index and focused schemas use the same access policy as execution.
+4. For a property, inspect its returned value `schema`, `unit` and `source`.
+   For a command, inspect `axes`, `confirmation`, `completion` and
+   `verification`. Use the tool and arguments in the example. The discovery
+   filter `action` is a call argument only when the tool asks for it.
+
+Use `include_profile: true` on a capability lookup for the hardware inventory,
+mount and envelope in `profile_info`. A resource client can read `profile_uri`
+instead. No camera connection is needed for either lookup.
+
+### Choose the right tool
+
+| Intent | Tool and arguments besides `camera` |
 | --- | --- |
-| `visca_cameras` | List visible names, profile IDs, models, access, target IDs, connection status and capability URIs. Pass `{}`. |
-| `visca_capabilities` | Inspect one camera's profile facts, mount, motion support, properties, actions and required arguments. |
-| `visca_read` | Pass `group`, `property` and any required selectors such as `preset` or `domain`. |
-| `visca_<noun>` | Pass `action` and its named arguments. Check the specific action's confirmation and completion contract. |
-| `visca_motion` | Use `is_moving` or `wait_until_idle` to observe supported axes. |
-| `visca_wait` | Continue observing an operation by its returned `operation` string. |
-| `visca_cancel` | Ask the owner to cancel a referenced operation and inspect the outcome. |
-| `visca_stop_all` | Request an urgent halt on the selected camera. Check each axis. |
+| Read a property | `visca_read` with `group`, `property` and any selectors such as `preset` or `domain`. |
+| Set zoom or focus | `visca_set_zoom` or `visca_set_focus` with `position`. For a fraction of a zoom range use `visca_set_zoom_normalized` with `normalized` and `domain`. |
+| Aim the camera | `visca_set_pan_tilt` with `position` and `speed`, or `visca_offset_pan_tilt` with `offset` and `speed`. Repeating an offset moves again. |
+| Drive the lens | `visca_drive_zoom` with direction `in` or `out`, or `visca_drive_focus` with `near` or `far`. Pass `duration_ms` and optionally `speed` where supported. `visca_drive_zoom_high_resolution` takes an exact speed code. |
+| Drive or hold a control | `visca_drive_pan_tilt` takes `direction`, `speed` and `duration_ms`. `visca_hold_auto_focus` takes `duration_ms`. `visca_navigate_menu` takes `direction` and `duration_ms`. |
+| Recall, store or delete a shot | `visca_recall_preset`, `visca_store_preset` or `visca_clear_preset` with `preset`. Storing may overwrite a shot. |
+| Save settings | `visca_save_settings`. An inquiry cannot establish persistence. |
+| Adjust related settings | Use the listed group tool with `action` and its named arguments. For example, `visca_focus` with `set_near_limit` takes a `near_limit` code. |
+| Observe or cancel | `visca_motion` samples positions. `visca_wait` and `visca_cancel` refer to one returned `operation`. |
+| Stop motion urgently | `visca_stop_all`. Check each axis and assess rest separately. |
 
-The control groups are `power`, `zoom`, `system`, `pan_tilt`, `focus`,
+The Rust control table covers `power`, `zoom`, `system`, `pan_tilt`, `focus`,
 `presets`, `exposure`, `white_balance`, `image`, `tally`, `nd_filter`,
-`motion_sync`, `menu` and `streaming`. The shared Rust noun table supplies the
-inquiries and commands. The three motion methods use `visca_motion` and
-`visca_stop_all`. All public noun methods are covered. Unsupported rows are
-omitted. Raw protocol submission, session management and tuning remain host
-operations.
-
-To keep a report small, pass a `group` such as `zoom` to `visca_capabilities`.
-This limits `nouns` to the chosen group and keeps profile and motion facts.
-Omit `group` for the full inventory, also available at the capabilities URI.
-Look under `nouns.<noun>` for each control group. Every visible group has
-a `uri`, a `properties` map and an `actions` map. An empty map means no such
-entries are available to the caller. Each entry lists argument schemas and
-the names of required arguments. Read the property `schema`, `unit` and
-`source` and inspect the action's `completion`, `axes` and `confirmation`.
-A property `x` normally pairs with `set_x` and a field `x`. For example,
-`focus.near_limit` uses `action: "set_near_limit"` and a `near_limit` code.
-Commands such as `home`, `recall` and `stop` are actions in their own right.
-Discovery uses the actual registered profile, including custom profiles.
-An inquiry can report values outside the writable range. For example,
-`image.picture_effect` preserves an unrecognized code as `{"unknown":7}`.
-Only use it with `set_picture_effect` if the action lists that exact value.
-The `motion` group lists `observable_axes`, `settlement_axes` and
-`stop_axes` separately. Continuous drives appear only when their matching
-STOP is available. Recheck the selected name even if a different camera
-accepted the request.
+`motion_sync`, `menu` and `streaming`. All public control methods are
+accounted for. Standard and variable drives share a tool. An available
+high-resolution drive has its own speed domain. Continuous drives require
+a matching STOP or release. The `motion` report lists `observable_axes`,
+`settlement_axes` and `stop_axes` separately. Raw protocol submission,
+session management and tuning remain host operations.
 
 ### Values and defaults
 
 Use exact `snake_case` names. Omit unused fields. Unknown fields, extra
 action-specific arguments and explicit `null` inputs are rejected, including
-inside objects. Pass numeric codes as JSON numbers. Prompt arguments are
-strings, as required by the prompt interface.
+inside objects. Pass numeric codes as JSON numbers. Tool input schemas
+identify physical units with `x-unit`. A value without a physical unit,
+including a mode or boolean, uses the representation in its schema.
+Prompt arguments are strings.
 
 | Value | Representation |
 | --- | --- |
 | Zoom or focus position | Integer `position_code` in the selected range. 4096 is an example code and has no universal optical meaning. |
-| Normalized zoom | Number from 0 to 1 with a required `domain`. Use `optical` or, only if offered, `optical_plus_digital`. Pair `normalized` with `set_normalized` and the field `normalized`. |
+| Normalized zoom | Number from 0 to 1 with a required `domain`. Use `optical` or, only if offered, `optical_plus_digital`. Read the `normalized` property with the same domain. |
 | Pan and tilt | `{"pan":10,"tilt":-5}` in degrees, in the registered coordinate system. Relative motion uses `offset`. Limits account for the selected mount. |
-| Drive and positioning speeds | Choose a supported `level` such as `{"level":"medium"}` or `exact` codes such as `{"exact":{"pan":8,"tilt":6}}`. Inspect the schema for a scalar or paired speed. |
+| Drive and positioning speeds | Choose a supported `level` such as `{"level":"medium"}` or `exact` codes such as `{"exact":{"pan":8,"tilt":6}}`. Omit an optional speed for standard speed. Zero in a zoom speed domain means the slowest drive. Use STOP to halt. |
 | Preset | Zero-based slot within the camera's range. Indexed reads return the supplied selectors in `arguments`. |
 | Durations | Whole milliseconds. This includes `separate_duration`, whose schema specifies its step size. |
 | White balance temperature | Kelvin. Modes, steps, gains, shutter codes and other camera-specific values follow their individual schemas, including excluded codes. |
 
-An inquiry returns `source: "inquiry"`, `status: "fresh"` and a `value`.
+A successful inquiry returns `source: "inquiry"`, `status: "fresh"` and
+a `value`. A readable code can be outside the camera's writable range.
+For example, a G2 zoom decoder can return 24576 while the setter accepts
+at most 16384. An unrecognized picture effect can be `{"unknown":7}`.
+A `write_warning` preserves the reading and explains the write constraint.
+Check the action's schema before using any reading as a target.
+
 For write-only state the shared `StateCache` reports `source: "state_cache"`
 and either `last_applied` with a value or `unknown` without one. A last
 applied write cannot verify current physical state. The `image.mirror`
@@ -214,7 +236,14 @@ cleared.
 
 ## Motion, evidence and recovery
 
-For actions exposing `wait`, choose how long to observe the owner's operation.
+Command results identify the `group`, `action` and `requested` values.
+Check the evidence before deciding what to do next. A `next_call` is a
+read-only `tools/call` params object, including the original camera name.
+The `verification` entry explains the source of the evidence. Use its
+`call` for a fresh inquiry, cache check or position samples when available.
+A source of `unavailable` means the effect cannot be verified by inquiry.
+
+For actions exposing `wait`, choose the evidence to observe.
 
 | `wait` | What the client can conclude |
 | --- | --- |
@@ -228,6 +257,11 @@ client progress token enables progress messages during observation.
 `ack_observed` means the server observed a matching VISCA ACK. An ACK alone
 cannot establish application. A false `ack_observed` or `applied` flag means
 that evidence was unavailable at the time of the result.
+
+On `admitted` or `observation_timeout`, follow `next_call` to observe the
+same operation with `visca_wait`. Check `expires_in_ms` before resuming.
+For example, a settled wait that times out returns the original camera,
+operation and `wait: "settled"` in the follow-up. This call sends no new move.
 
 Keep the opaque `operation` string for follow-up. Pass it with the same
 camera to `visca_wait`, optionally selecting `applied` or `settled` and a
@@ -246,7 +280,7 @@ after transmission depends on the profile and command socket. Neither
 outcome establishes rest.
 
 Continuous drives require `duration_ms` from 1 through 10000. This includes
-`focus.push_auto_focus_press` and `menu.navigate` when available. Menu
+`visca_hold_auto_focus` and `visca_navigate_menu` when available. Menu
 navigation can move the camera if the on-screen menu is closed.
 
 The duration starts when the server queues the drive. The session owner
@@ -278,7 +312,12 @@ a nonempty array of distinct supported `axes` to narrow observation.
 Omitting it selects available movement axes, falling back to available
 position inquiries. Sampling can miss motion outside its observation window.
 
-For a tool failure, inspect `isError`, `next_action`, `error.kind`,
+An unknown tool is a JSON-RPC error. A known tool with invalid arguments
+returns `isError: true`. Check `error.field`, `error.unit` and
+`error.expected` where present. Its `next_call` helps inspect the selected
+camera or control. Invalid inputs never open a connection.
+
+For an execution failure, inspect `isError`, `next_action`, `error.kind`,
 `error.recovery`, `error.requires_new_session` and, when available,
 `error.stage` and `error.certainty`. A partial halt reports errors per axis.
 
@@ -298,8 +337,9 @@ underlying Rust contracts.
 ## Resources, subscriptions and prompts
 
 Use `resources/list` or the `visca://cameras/{camera}/{group}` template.
-`visca://cameras/lectern/capabilities` returns the same capability report as
-the tool. In `visca://cameras/lectern/zoom`, look under
+`visca://cameras/lectern/capabilities` returns the compact index.
+`visca://cameras/lectern/profile` returns the detailed hardware profile.
+In `visca://cameras/lectern/zoom`, look under
 `properties.position` for the same reading structure as `visca_read`.
 
 A snapshot reads parameter-free properties and state cache entries. It
@@ -307,7 +347,7 @@ never guesses an index or zoom domain and never polls raw extensions.
 Entries marked `explicit_only` point back to `visca_read`. A failed refresh can
 leave a `stale` value from the same session or an `unknown` entry. A
 missing or unsupported property is not evidence of a zero or false value.
-Always use a fresh inquiry when verifying a write.
+Where an inquiry is available, use a fresh reading to verify a write.
 
 Use `resources/subscribe` on a session-based client or
 `subscriptions/listen` on a request-scoped client. A resource-updated
@@ -321,9 +361,13 @@ bounded session events. After a gap, read current state again.
 Both prompts are read-only. Use `visca_preflight` for a property check.
 Supply both `group` and `property` or omit both to prefer zoom position,
 falling back to an available automatic property. Use `visca_shot_plan`
-for a zoom plan, optionally passing a decimal `position` string. Completions
-use the supplied camera and noun context. Enable `--workflow-skill` to offer
-the optional `visca-workflow` skill and `skill://visca-workflow/SKILL.md`.
+for a zoom plan, optionally passing a decimal `position` string.
+Compare `read_schema` with `write_schema` and check `can_control`,
+`requested_position` and `within_range`. An impossible position produces
+a report without camera I/O. An available reading includes its own
+freshness and any write warning. Completions use camera and group context.
+Position suggestions stay inside the writable range.
+Enable `--workflow-skill` to offer the optional `visca-workflow` skill and `skill://visca-workflow/SKILL.md`.
 
 ## Access and confirmation
 
@@ -341,8 +385,10 @@ trusted host enforcing authentication and authorization.
   for every write except STOP and release. An authorized STOP stays
   available during a pending confirmation.
 - A protected write needs a client supporting MCP form elicitation.
-  Inspect the camera, action and arguments before accepting and checking
-  `approve`. Session-based clients answer the form directly. Request-scoped
+  The form describes the consequence, camera and selected values. Review
+  them before checking `approve` and accepting the form. Approval is
+  single-use and bound to the exact call, caller scope and camera session.
+  Session-based clients answer the form directly. Request-scoped
   clients continue the same call with the returned request state and input
   response. The form expires in 30 seconds. Missing, declined, expired,
   replayed or changed responses cannot authorize a write.
@@ -422,18 +468,20 @@ or closing a session alone gives no assurance of rest.
 
 ## Compatibility
 
-The MCP features are an additive change in the 2.x line. Existing Rust
-signatures and the default blocking feature remain unchanged. The shared
-motion owner now treats Sony push autofocus release as a focus STOP, so
-`stop_all()` can release a held button across both native facades and MCP.
-Public paths under `grafton_visca::mcp` and the exposed `rmcp` types are
-part of the Rust compatibility surface. An incompatible SDK change requires a
-compatibility layer or a major release.
+The MCP features are an additive change after 2.0.0. Existing applications
+can keep the default blocking build, async signatures and Rust 1.98.
+The shared motion owner treats Sony push autofocus release as a focus
+STOP. A halt can now release a held button on either native facade as
+well as MCP. Release uses the reserved STOP path and standard retry policy.
 
-Tool and prompt names, argument and result semantics, units, resource
-URIs, CLI flags and defaults are client contracts too. Renaming an entry,
-removing a supported field, requiring a previously optional field or
-changing units needs a migration and a breaking release. Clients should
-tolerate additional output fields and discover available tools, actions
-and ranges for each camera. The exact set depends on profile, access and
-server configuration.
+The Rust contract includes `grafton_visca::mcp`, its feature flags, and
+the `rmcp` and Tokio types in public signatures. An incompatible SDK
+upgrade requires a compatibility layer or a major release.
+
+The client contract includes tool and prompt names, argument and result
+semantics, units, resource URIs, CLI flags and defaults. Once released,
+removing or renaming a supported entry, requiring an optional argument
+or changing units requires a compatible transition or a breaking release.
+Clients should accept additional result fields and use discovery to find
+available operations and ranges per camera. Availability depends on
+profile, access and configuration.
