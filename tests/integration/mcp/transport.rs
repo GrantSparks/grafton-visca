@@ -2,7 +2,7 @@ use super::*;
 use std::process::Stdio;
 use tokio::process::{Child, Command};
 
-fn command() -> Command {
+pub(super) fn command() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_grafton-visca-mcp"));
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -196,7 +196,7 @@ async fn rehearse(client: &Client) {
     assert_eq!(before["value"], 0);
     assert_eq!(before["status"], "fresh");
     let message = timeout(BUDGET, forms.recv()).await.unwrap().unwrap();
-    assert!(message.contains("lectern") && message.contains("4096"));
+    assert_eq!(message, "Move zoom on lectern to position code 4096?");
     assert_eq!(written["status"], "applied");
     assert_eq!(written["uri"], LECTERN);
     assert_eq!(written["rest"], "unverified");

@@ -250,6 +250,8 @@ pub(super) fn describe(group: &str, key: &str, mut shape: Value) -> Value {
         (_, "interval_ms") => "Milliseconds between movement checks.",
         (_, "separate_duration") => "Preset travel time in milliseconds.",
         (_, "preset") => "Preset slot number starting at zero.",
+        _ if unit == "percent" => "Percentage.",
+        _ if unit == "tenths" => "Tenths of a displayed unit. Zero is neutral.",
         _ if unit == "kelvin" => "Color temperature in kelvin.",
         _ if unit == "shutter_code" => "Camera shutter code.",
         _ if unit == "speed_code" => "Camera speed code.",
@@ -270,6 +272,9 @@ pub(super) fn unit(noun: &str, key: &str) -> &'static str {
         (_, "speed" | "separate_speed" | "recall_speed") => "speed_code",
         (_, "color_temperature" | "memory_color_temperature" | "preset_white") => "kelvin",
         (_, "steps") => "steps",
+        ("image", "knee_point") => "percent",
+        ("white_balance", "memory_red_gain" | "memory_blue_gain")
+        | ("image", "master_black" | "red_black" | "blue_black") => "tenths",
         (_, "preset") => "zero_based_slot",
         ("exposure", "shutter") => "shutter_code",
         _ => "camera_value",

@@ -108,7 +108,17 @@ impl ViscaServer {
                             }
                             None => {
                                 if let Some(prompt) = self
-                                    .confirm(&ctx, target, live.generation, &request)
+                                    .confirm(
+                                        &ctx,
+                                        target,
+                                        live.generation,
+                                        &request,
+                                        super::approval::confirmation_message(
+                                            &target.name,
+                                            row,
+                                            args,
+                                        ),
+                                    )
                                     .await?
                                 {
                                     return Ok(prompt);
@@ -185,8 +195,8 @@ impl ServerHandler for ViscaServer {
             builder.build()
         };
         ServerConfig::new(caps)
-            .with_server_info(Implementation::new("grafton-visca-mcp",env!("CARGO_PKG_VERSION")))
-            .with_instructions("Start with visca_cameras and visca_capabilities. Name one camera on each call. Verify writes by fresh inquiry. STOP is explicit and application alone cannot establish rest.")
+            .with_server_info(Implementation::new("grafton-visca-mcp",env!("CARGO_PKG_VERSION")).with_title("VISCA camera control"))
+            .with_instructions("Start with visca_cameras. Name one camera on each call. Inspect a group and action with visca_capabilities before moving. Check verification and follow next_call without replaying a write. Use visca_stop_all for urgent stopping and verify rest separately.")
     }
 
     async fn list_tools(
@@ -225,6 +235,8 @@ impl ServerHandler for ViscaServer {
         first_page(req)?;
         Ok(ListResourceTemplatesResult::with_all_items(vec![
             ResourceTemplate::new(resources::TEMPLATE, "VISCA camera state")
+                .with_title("Inspect a camera")
+                .with_description("Choose a camera and group for its readings, capabilities, hardware profile or diagnostics.")
                 .with_mime_type("application/json"),
         ]))
     }

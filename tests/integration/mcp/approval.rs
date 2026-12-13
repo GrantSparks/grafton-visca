@@ -1,5 +1,7 @@
 use super::*;
 
+const QUESTION: &str =
+    "Store the current shot in preset 3 on lectern? This can overwrite the saved shot.";
 const STORE: &[u8] = &[0x81, 1, 4, 0x3f, 1, 3, 0xff];
 
 pub(super) fn store() -> CallToolRequestParams {
@@ -11,7 +13,8 @@ pub(super) async fn challenge(client: &Client) -> CallToolRequestParams {
     else {
         panic!("expected confirmation")
     };
-    assert!(json!(prompt.input_requests).to_string().contains("lectern"));
+    let form = json!(prompt.input_requests);
+    assert_eq!(form["confirm"]["params"]["message"], QUESTION, "{form}");
     let mut answers = InputResponses::new();
     answers.insert(
         "confirm".into(),
@@ -54,7 +57,11 @@ async fn approval_is_single_use_and_bound_to_the_exact_request_and_principal() {
         true,
     )
     .await;
-    for (field, value) in [("camera", json!("wide")), ("preset", json!(4))] {
+    for (field, value) in [
+        ("camera", json!("wide")),
+        ("preset", json!(4)),
+        ("preset", json!(3.0)),
+    ] {
         let valid = challenge(&client).await;
         let mut changed = valid.clone();
         changed
@@ -146,7 +153,7 @@ async fn confirmation_cancellation_before_admission_and_stop_while_a_form_is_ope
     let mut waiting = Box::pin(client.call_tool(store()));
     tokio::select! {
         _=&mut waiting=>panic!("write proceeded without a form"),
-        msg=forms.recv()=>assert!(msg.unwrap().contains("lectern")),
+        msg=forms.recv()=>assert_eq!(msg.unwrap(), QUESTION),
     }
     assert_eq!(fake.write_count(), 0);
     let stop = call(&client, "visca_stop_all", json!({})).await;

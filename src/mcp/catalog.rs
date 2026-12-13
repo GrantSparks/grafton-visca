@@ -157,13 +157,88 @@ pub(super) struct Row {
 }
 
 impl Row {
-    /// Rustdoc wraps prose across lines. Keep a complete first sentence.
-    pub fn summary(&self) -> String {
-        let mut summary = self.docs.split_whitespace().collect::<Vec<_>>().join(" ");
-        if let Some(end) = summary.find(". ") {
-            summary.truncate(end + 1);
+    /// Titles are shown in focused discovery and in confirmation forms.
+    /// Keep overloaded names such as "mode" in their camera group.
+    pub fn action_title(&self) -> String {
+        if self.intent.selector != Selector::Action {
+            return self.intent.tool.title().to_owned();
         }
-        summary
+        use Group::*;
+        let group = self.group.name().replace('_', " ");
+        let label = match (self.group, self.method) {
+            (Power, "on") => "Turn on power",
+            (Power, "standby") => "Enter standby",
+            (PanTilt, "home") => "Move to the home position",
+            (PanTilt, "reset") => "Reset the pan/tilt mechanism",
+            (PanTilt, "clear_limit") => "Clear a movement limit",
+            (Focus, "one_push") => "Trigger one-push autofocus",
+            (Focus, "infinity") => "Focus at infinity",
+            (Focus, "toggle_mode") => "Toggle autofocus",
+            (Focus, "snap") => "Trigger snap focus",
+            (Focus, "push_auto_focus_release") => "Release push autofocus",
+            (WhiteBalance, "one_push") => "Measure white balance",
+            (Menu, "enter") => "Select the current menu item",
+            (Menu, "back") => "Go back in the menu",
+            (Menu, "direct") => "Press a menu button",
+            (Menu, "toggle_visible") => "Toggle the menu",
+            (Zoom, "stop_high_resolution") => "Stop high-resolution zoom",
+            (_, "stop") => return format!("Stop {group}"),
+            _ => {
+                let action = self.intent.name;
+                for (suffix, verb) in [
+                    ("_up", "Increase"),
+                    ("_down", "Decrease"),
+                    ("_reset", "Reset"),
+                    ("_up_by", "Increase"),
+                    ("_down_by", "Decrease"),
+                ] {
+                    if let Some(name) = action.strip_suffix(suffix) {
+                        return format!("{verb} {}", name.replace('_', " "));
+                    }
+                }
+                let setting = self.setting().unwrap_or(action).replace('_', " ");
+                return format!("Set {group} {setting}");
+            }
+        };
+        label.to_owned()
+    }
+
+    /// Reuse the native effect where possible. Explain models whose Rust
+    /// docs lead with type names or hardware-specific ranges in plain terms.
+    pub fn summary(&self) -> String {
+        let detail = match self.method {
+            "set_speed_mode" => "Choose the pan and tilt speed scale for future movements.",
+            "set_speed_selection" => "Use one common recall speed or each preset's own transition.",
+            "set_separate_speed" => "Choose a recall speed for this preset.",
+            "set_memory_red_gain"
+            | "set_memory_blue_gain"
+            | "set_master_black"
+            | "set_red_black"
+            | "set_blue_black" => {
+                "Adjust the signed value in tenths of a displayed unit. Zero is neutral."
+            }
+            "set_memory_tint"
+            | "set_atw_color_temperature_offset"
+            | "set_atw_tint_offset"
+            | "set_knee_slope" => "Adjust the signed level. Zero is neutral.",
+            "set_preset_white" => "Set the preset white balance temperature in kelvin.",
+            "set_memory_color_temperature" => {
+                "Set the white balance temperature in kelvin for memory A."
+            }
+            "set_knee_point" => "Choose the knee point as a percentage.",
+            "set_detail" => "Enable or disable detail processing. Sharpness controls its level.",
+            "set_knee" => "Enable or disable knee correction.",
+            name if name.ends_with("_up_by") || name.ends_with("_down_by") => {
+                return format!("{} by the requested number of steps.", self.action_title());
+            }
+            _ => {
+                let prose = self.docs.split_whitespace().collect::<Vec<_>>().join(" ");
+                let prose = prose.split(" (R7 ").next().unwrap_or(&prose);
+                let sentence = prose.split(". ").next().unwrap_or(prose);
+                return format!("{}.", sentence.trim_end_matches('.'));
+            }
+        };
+        detail.to_owned()
     }
 
     pub fn permits(&self, profile: &ProfileSpec) -> bool {

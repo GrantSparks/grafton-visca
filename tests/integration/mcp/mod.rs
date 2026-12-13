@@ -29,6 +29,7 @@ mod motion;
 mod subscriptions;
 mod transport;
 mod wire;
+mod workflow;
 
 const BUDGET: Duration = Duration::from_secs(10);
 const LECTERN: &str = "visca://cameras/lectern/zoom";

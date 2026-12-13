@@ -8,7 +8,7 @@ use tokio::{
     net::{TcpListener, TcpStream, UdpSocket},
 };
 
-fn config(listener: &TcpListener) -> SessionConfig {
+pub(super) fn config(listener: &TcpListener) -> SessionConfig {
     SessionConfig::from_compile_time::<PtzOpticsG2>()
         .unwrap()
         .with_transport(TransportOptions::tcp(
@@ -16,7 +16,7 @@ fn config(listener: &TcpListener) -> SessionConfig {
         ))
 }
 
-async fn receive(stream: &mut TcpStream, expected: &[u8]) {
+pub(super) async fn receive(stream: &mut TcpStream, expected: &[u8]) {
     let mut bytes = vec![0; expected.len()];
     timeout(BUDGET, stream.read_exact(&mut bytes))
         .await

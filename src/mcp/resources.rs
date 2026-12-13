@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use super::{
     catalog::invalid,
     discovery::Action,
+    guidance,
     read::{text, Observation, Property},
     result,
     server::{params, Rpc},
@@ -71,7 +72,7 @@ impl Target {
     }
 
     pub async fn snapshot(&self, noun: &str, background: bool) -> Value {
-        if noun == "motion" {
+        if noun == "motion" && !self.observable_axes().is_empty() {
             let value = self
                 .motion(Observation::IsMoving, &Object::new())
                 .await
@@ -114,16 +115,16 @@ impl Target {
                 };
             properties[key] = reading;
         }
-        let status = if properties == json!({}) {
-            "unsupported"
-        } else {
-            "snapshot"
-        };
-        result::scoped(
-            self,
-            noun,
-            json!({"status":status,"group":noun,"properties":properties}),
-        )
+        let mut data = json!({"status":"snapshot","group":noun,"properties":properties});
+        if properties
+            .as_object()
+            .is_none_or(|values| values.is_empty())
+        {
+            data["status"] = json!("unsupported");
+            data["next_action"] = json!("This group has no readable properties. Inspect supported actions and available evidence.");
+            data["next_call"] = self.inspect(Some(noun));
+        }
+        result::scoped(self, noun, data)
     }
 }
 
@@ -149,7 +150,10 @@ impl ViscaServer {
         let mut page = ListResourcesResult::default().with_cache_scope(CacheScope::Private);
         if cursor.is_none() && self.fleet.policy.skill {
             page.resources
-                .push(Resource::new(SKILL_URI, "VISCA workflow").with_mime_type("text/markdown"));
+                .push(Resource::new(SKILL_URI, "VISCA workflow")
+                    .with_title("Plan and verify a camera move")
+                    .with_description("Read-only guide to selecting a camera, moving it and checking the evidence.")
+                    .with_mime_type("text/markdown"));
         }
         for (name, target) in self
             .fleet
@@ -234,23 +238,63 @@ impl ViscaServer {
             return vec![];
         }
         let camera = PromptArgument::new("camera")
-            .with_description("Configured camera name")
+            .with_title("Camera")
+            .with_description("Configured name from the camera list.")
             .with_required(self.fleet.targets.len() > 1);
         let mut prompts = vec![Prompt::new(
             PREFLIGHT,
-            Some("Inspect one camera and report evidence for a property without making changes."),
+            Some("Check one camera's readiness without changing it. By default, read zoom position or the first available property."),
             Some(vec![
                 camera.clone(),
-                PromptArgument::new("group").with_description("Control group for the property"),
-                PromptArgument::new("property")
-                    .with_description("An unindexed property from visca_capabilities"),
+                PromptArgument::new("group").with_title("Control group")
+                    .with_description("Choose a group and a property together, or omit both."),
+                PromptArgument::new("property").with_title("Property to check")
+                    .with_description("Choose a property that requires no extra arguments."),
             ]),
-        )];
+        ).with_title("Check camera readiness")];
         if visible.any(|t| t.row("zoom", "position").is_some()) {
-            prompts.push(Prompt::new(SHOT,Some("Plan a zoom shot from a fresh reading and the camera's limits. Leaves the camera unchanged."),
-                Some(vec![camera,PromptArgument::new("position").with_description("Optional decimal zoom position code")])));
+            prompts.push(Prompt::new(
+                SHOT,
+                Some("Check a zoom position against this camera's limits and current reading. Leaves the camera unchanged."),
+                Some(vec![camera, PromptArgument::new("position").with_title("Target zoom position")
+                    .with_description("Optional decimal position code. Omit to inspect the current position and limits.")])
+            ).with_title("Plan a zoom shot"));
         }
         prompts
+    }
+
+    fn shot_plan(&self, target: &Target, access: Access, args: &Object) -> Result<Value> {
+        let setter = target.setter("zoom", "position");
+        let control = access == Access::Control && setter.is_some();
+        let mut plan = json!({"can_control":control});
+        if let Some(setter) = setter {
+            plan["write_schema"] = setter.fields["position"].clone();
+            if control {
+                plan["confirmation"] = json!(setter.action.confirm(self.fleet.policy.confirmation));
+            } else {
+                plan["next_action"] = json!("Read-only access. Check the current position and report the limits without moving the camera.");
+            }
+        }
+        if let Some(position) = args.get("position") {
+            let code = position
+                .as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .ok_or_else(|| invalid("Expected a decimal position code"))?;
+            plan["requested_position"] = json!(code);
+            let valid = setter.is_some_and(|f| {
+                let mut fields = f.example();
+                fields.insert("position".to_owned(), json!(code));
+                f.validate(&fields).is_ok()
+            });
+            plan["within_range"] = json!(valid);
+            if !valid {
+                plan["next_action"] = json!("Choose a position inside the writable range. No inquiry or movement was attempted.");
+            }
+        }
+        if setter.is_none() {
+            plan["next_action"] = json!("This camera has no direct zoom position control.");
+        }
+        Ok(plan)
     }
 
     pub(super) async fn prompt(
@@ -297,34 +341,31 @@ impl ViscaServer {
         } else {
             zoom().or_else(|| target.automatic().next())
         };
-        let mut observation = json!({});
+        let mut observation = if shot {
+            self.shot_plan(target, access, &args)?
+        } else {
+            json!({})
+        };
         if let Some(source) = property {
+            let (group, key) = source.names();
             observation["read_schema"] = source.shape(target);
-            let setter = target.setter("zoom", "position");
-            if shot {
-                observation["can_control"] = json!(access == Access::Control && setter.is_some());
-                if let Some(setter) = setter {
-                    observation["write_schema"] = setter.fields["position"].clone();
-                }
+            observation["unit"] = json!(super::schema::unit(group, key));
+            observation["verification"] = guidance::read_verification(
+                source,
+                json!({
+                    "camera":target.name, "group":group, "property":key
+                }),
+                false,
+            );
+            // A well-formed but impossible plan deserves a useful report.
+            // There is no need to touch the camera to reject a target.
+            if observation["within_range"] != false {
+                let arguments = Object::new();
+                observation["reading"] = tokio::select! {
+                    _ = ctx.ct.cancelled()=>return Err(invalid("Request cancelled")),
+                    reading = target.read(source,&arguments,false)=>reading.unwrap_or_else(|e|target.unavailable(source,&e)),
+                };
             }
-            if let Some(position) = args.get("position") {
-                let code = position
-                    .as_str()
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .ok_or_else(|| invalid("Expected a decimal position code"))?;
-                let setter =
-                    setter.ok_or_else(|| invalid("This camera cannot set zoom position"))?;
-                let mut fields = setter.example();
-                fields.insert("position".to_owned(), json!(code));
-                setter.validate(&fields).map_err(|problem| problem.error)?;
-                observation["requested_position"] = json!(code);
-                observation["within_range"] = json!(true);
-            }
-            let arguments = Object::new();
-            observation["reading"] = tokio::select! {
-                _ = ctx.ct.cancelled()=>return Err(invalid("Request cancelled")),
-                reading = target.read(source,&arguments,false)=>reading.unwrap_or_else(|e|target.unavailable(source,&e)),
-            };
         }
         // A first inquiry may have connected the bus. Its successful result
         // was checked against that connection generation in Target::read.
@@ -333,7 +374,7 @@ impl ViscaServer {
             data.extend(fields);
         }
         let instruction = if shot {
-            "Plan this shot within the zoom range. Describe how to verify the result. Leave the camera unchanged."
+            "Assess the zoom plan using the writable limits, access and fresh evidence. Explain any obstacle and how to verify the shot. Leave the camera unchanged."
         } else {
             "Summarize this camera's readiness and what was verified. Distinguish fresh inquiries, last applied values and uncertainty. Leave the camera unchanged."
         };

@@ -192,7 +192,29 @@ async fn profiles_tools_and_examples_are_exact_without_connecting() {
         resource(&client, "visca://cameras/lectern/capabilities").await,
         caps
     );
+    let resources = client.list_all_resources().await.unwrap();
+    assert!(resources
+        .iter()
+        .all(|r| r.title.is_some() && r.description.is_some()));
+    let prompts = client.list_all_prompts().await.unwrap();
+    assert!(prompts.iter().all(|p| p.title.is_some()
+        && p.arguments
+            .as_ref()
+            .unwrap()
+            .iter()
+            .all(|a| a.title.is_some())));
+    let mut positions = CompleteRequestParams::new(
+        Reference::for_prompt("visca_shot_plan"),
+        ArgumentInfo::new("position", ""),
+    );
+    positions.context = Some(CompletionContext::with_arguments(
+        [("camera".to_owned(), "lectern".to_owned())].into(),
+    ));
+    let options = client.complete(positions).await.unwrap().completion.values;
+    assert!(options.iter().any(|s| s == "16384"));
+    assert!(options.iter().all(|s| s.parse::<u32>().unwrap() <= 16384));
     let templates = client.list_all_resource_templates().await.unwrap();
+    assert!(templates[0].title.is_some() && templates[0].description.is_some());
     assert_eq!(
         templates[0].uri_template,
         "visca://cameras/{camera}/{group}"
@@ -343,10 +365,15 @@ async fn validation_and_authorization_precede_selection_and_io() {
         .get_prompt(GetPromptRequestParams::new("visca_preflight"))
         .await
         .is_err());
+    let rejected = plan(&operator, "65535").await;
+    assert_eq!(rejected["within_range"], false);
+    assert_eq!(rejected["requested_position"], 65535);
+    assert_eq!(rejected["write_schema"]["maximum"], 16384);
+    assert!(rejected.get("reading").is_none());
     assert!(operator
         .get_prompt(
             GetPromptRequestParams::new("visca_shot_plan").with_arguments(
-                json!({"camera":"lectern","position":"65535"})
+                json!({"camera":"lectern","position":"near"})
                     .as_object()
                     .unwrap()
                     .clone()
@@ -517,6 +544,22 @@ async fn zoom_validation_reports_the_selected_cameras_limit() {
     );
 }
 
+async fn plan(client: &Client, code: &str) -> Value {
+    let prompt = client
+        .get_prompt(
+            GetPromptRequestParams::new("visca_shot_plan").with_arguments(
+                json!({"camera":"lectern","position":code})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        )
+        .await
+        .unwrap();
+    let text = &prompt.messages[0].content.as_text().unwrap().text;
+    serde_json::from_str(text.split_once('\n').unwrap().1).unwrap()
+}
+
 #[tokio::test(start_paused = true)]
 async fn fresh_zoom_values_conform_to_the_advertised_read_schema() {
     let fake = FakeCamera::new(|frame, reply| {
@@ -529,9 +572,23 @@ async fn fresh_zoom_values_conform_to_the_advertised_read_schema() {
     let caps = call(&client, "visca_capabilities", json!({"group":"zoom"})).await;
     let reading = result(&client, "visca_read", read("lectern")).await;
     let data = reading.structured_content.unwrap();
+    let shot = plan(&client, "4096").await;
+    assert_eq!(shot["within_range"], true);
+    assert_eq!(shot["can_control"], true);
+    assert_eq!(shot["reading"], data);
+    assert_eq!(
+        shot["verification"],
+        caps["actions"]["set_position"]["verification"]
+    );
+    assert_eq!(shot["write_schema"]["maximum"], 16384);
+    assert_eq!(shot["read_schema"]["maximum"], 32767);
+    assert_eq!(
+        resource(&client, LECTERN).await["properties"]["position"],
+        data
+    );
     server.shutdown().await.unwrap();
     session.close().await.unwrap();
-    assert_eq!(fake.writes(), [READ_ZOOM]);
+    assert_eq!(fake.writes(), [READ_ZOOM, READ_ZOOM, READ_ZOOM]);
     assert_eq!(data["status"], "fresh");
     assert_eq!(data["value"], 24576);
     assert_eq!(data["write_warning"]["allowed"]["maximum"], 16384);

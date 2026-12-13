@@ -152,6 +152,7 @@ impl Target {
         detail["description"] = json!(primary.tool.description());
         if let Action::Write(row) = action {
             if row.intent.selector == Selector::Action {
+                detail["title"] = json!(row.action_title());
                 detail["description"] = json!(row.summary());
             }
             detail["axes"] = json!(axes(row.axes(self.registration.profile())));

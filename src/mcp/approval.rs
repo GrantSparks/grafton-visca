@@ -11,11 +11,15 @@ use rmcp::model::{
     CallToolRequestParams, CallToolResponse, ElicitRequest, ElicitRequestParams, ElicitResult,
     ElicitationAction, InitializeRequestParams, InputRequest, InputRequests, InputRequiredResult,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::{catalog::invalid, lock, Context, Policy, Target, ViscaServer};
+use super::{
+    catalog::{invalid, Row},
+    intent::ToolId,
+    lock, Context, Object, Policy, Target, ViscaServer,
+};
 use crate::Result;
 
 const APPROVAL_TTL: Duration = Duration::from_secs(30);
@@ -58,7 +62,7 @@ struct Pending {
     camera: String,
     generation: Uuid,
     tool: String,
-    args: Option<super::Object>,
+    args: Option<Object>,
     deadline: Instant,
 }
 
@@ -72,6 +76,72 @@ fn accepted(result: &ElicitResult) -> bool {
 
 fn denied() -> crate::Error {
     invalid("Confirmation missing, expired, declined or changed. No write was sent")
+}
+
+/// Present the consequences of the checked command. Approval still binds
+/// the complete original call, including omitted fields and wait options.
+pub(super) fn confirmation_message(camera: &str, row: &Row, args: &Object) -> String {
+    use ToolId::*;
+
+    fn display(value: &Value) -> String {
+        match value {
+            Value::String(name) => name.replace('_', " "),
+            Value::Bool(true) => "on".to_owned(),
+            Value::Bool(false) => "off".to_owned(),
+            Value::Number(n) => n.to_string(),
+            Value::Object(map) => map
+                .iter()
+                .map(|(name, v)| format!("{} {}", name.replace('_', " "), display(v)))
+                .collect::<Vec<_>>()
+                .join(", "),
+            Value::Array(values) => values.iter().map(display).collect::<Vec<_>>().join(", "),
+            Value::Null => String::new(),
+        }
+    }
+    let field = |key: &str| args.get(key).map(display).unwrap_or_default();
+    let preset = field("preset");
+    let direction = field("direction");
+    let duration = field("duration_ms");
+    let speed = args
+        .get("speed")
+        .map(|v| format!(" at speed {}", display(v)))
+        .unwrap_or_default();
+    match row.intent.tool {
+        StorePreset => format!("Store the current shot in preset {preset} on {camera}? This can overwrite the saved shot."),
+        ClearPreset => format!("Clear preset {preset} on {camera}? This deletes the saved shot."),
+        RecallPreset => format!("Recall preset {preset} on {camera}? The camera can move to the saved shot."),
+        SaveSettings => format!("Save the current settings on {camera}? This changes settings stored in camera memory."),
+        SetZoom => format!("Move zoom on {camera} to position code {}?", field("position")),
+        SetFocus => format!("Move focus on {camera} to position code {}?", field("position")),
+        SetZoomNormalized => format!("Move zoom on {camera} to {} of the {} range?", field("normalized"), field("domain")),
+        DriveZoom | DriveZoomHighResolution => format!("Zoom {direction} on {camera}{speed} for {duration} ms, then stop zoom?"),
+        DriveFocus => format!("Drive focus {direction} on {camera}{speed} for {duration} ms, then stop focus?"),
+        HoldAutoFocus => format!("Hold push autofocus on {camera} for {duration} ms, then release it?"),
+        SetPanTilt => format!("Aim {camera} at {} degrees{speed}?", field("position")),
+        OffsetPanTilt => format!("Move {camera} by {} degrees{speed}? This adds to the current position.", field("offset")),
+        DrivePanTilt => format!("Move {camera} {direction}{speed} for {duration} ms, then stop pan and tilt?"),
+        NavigateMenu => format!("Navigate {direction} on {camera} for {duration} ms? The camera can move if the menu is closed."),
+        _ => {
+            let mut text = format!("{} on {camera}?", row.action_title());
+            let fields = super::guidance::requested(args);
+            if !fields.is_empty() {
+                let values = fields.iter().map(|(k,v)| {
+                    let unit = match super::schema::unit(row.group.name(), k) {
+                        "kelvin" => " K",
+                        "milliseconds" => " ms",
+                        "degrees" => " degrees",
+                        "percent" => "%",
+                        _ => "",
+                    };
+                    format!("{} {}{unit}", k.replace('_', " "), display(v))
+                }).collect::<Vec<_>>();
+                text.push_str(&format!(" Use {}.", values.join(", ")));
+            }
+            text.push(' ');
+            text.push_str(&row.summary());
+            text
+        }
+    }
 }
 
 impl ViscaServer {
@@ -136,10 +206,11 @@ impl ViscaServer {
         target: &Target,
         generation: Uuid,
         request: &CallToolRequestParams,
+        message: String,
     ) -> Result<Option<CallToolResponse>> {
         let params = ElicitRequestParams::FormElicitationParams {
             meta: None,
-            message: format!("Allow {} on {} with these arguments? {}", request.name, target.name, json!(request.arguments)),
+            message,
             requested_schema: serde_json::from_value(json!({
                 "type":"object","properties":{"approve":{"type":"boolean","title":"Approve this write"}},"required":["approve"]
             })).map_err(|e|invalid(e.to_string()))?,

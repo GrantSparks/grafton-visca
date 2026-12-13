@@ -206,7 +206,7 @@ async fn full_mount_preserves_host_pages_identity_routes_and_subscription_filter
     session.close().await.unwrap();
 }
 
-struct Empty;
+pub(super) struct Empty;
 impl ServerHandler for Empty {}
 
 #[tokio::test(start_paused = true)]

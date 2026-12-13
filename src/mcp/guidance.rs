@@ -121,17 +121,7 @@ impl Target {
             })
         });
         if let Some((source, fields)) = property {
-            let (group, key) = source.names();
-            let label = source.label();
-            let meaning = if label == "state_cache" {
-                "The session remembers the last applied value. There is no independent inquiry."
-            } else if row.drive().is_some() {
-                "Read the current position. A single sample cannot establish rest."
-            } else {
-                "Read a fresh value from the camera."
-            };
-            return json!({"source":label,"unit":schema::unit(group,key),"description":meaning,
-                "call":call(ToolId::Read,fields)});
+            return read_verification(source, fields, row.drive().is_some());
         }
         if let Some(affected) = row.axes(self.registration.profile()) {
             if let Some(check) = self.check_motion(Some(affected)) {
@@ -141,6 +131,24 @@ impl Target {
         }
         json!({"source":"unavailable","description":"This effect cannot be verified by inquiry."})
     }
+}
+
+pub(super) fn read_verification(
+    source: &super::read::Property,
+    fields: Value,
+    drive: bool,
+) -> Value {
+    let (group, key) = source.names();
+    let label = source.label();
+    let meaning = if label == "state_cache" {
+        "The session remembers the last applied value. There is no independent inquiry."
+    } else if drive {
+        "Read the current position. A single sample cannot establish rest."
+    } else {
+        "Read a fresh value from the camera."
+    };
+    json!({"source":label,"unit":schema::unit(group,key),"description":meaning,
+                "call":call(ToolId::Read,fields)})
 }
 
 /// Preserve the requested camera values across waits and cancellation. Camera,

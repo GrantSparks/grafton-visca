@@ -156,6 +156,11 @@ fn every_advertised_action_and_property_has_a_preparable_example() -> crate::Res
                     );
                 }
                 assert!(target.form(Access::ReadOnly, form.tool, &args).is_err());
+                let message = super::approval::confirmation_message("lectern", row, &args);
+                assert!(
+                    message.contains("lectern") && !message.contains(['{','}', '`']) && !message.contains("visca_"),
+                    "Explain the action without exposing the Rust or transport representation: {message}"
+                );
                 let verification = target.verification(row, &args);
                 if let Some(call) = verification.get("call") {
                     check_call(&target, Access::Control, call)?;
