@@ -16,10 +16,11 @@ blocking = ["grafton-visca/blocking"]
 async = ["grafton-visca/async"]
 test-utils = ["grafton-visca/test-utils"]
 mcp = ["dep:rmcp"]
-mcp-http = ["mcp", "rmcp/transport-streamable-http-client-reqwest"]
+mcp-http = ["mcp", "rmcp/transport-streamable-http-client-reqwest", "dep:reqwest"]
 
 [dependencies]
 rmcp = { version = "3.13", optional = true, default-features = false, features = ["client"] }
+reqwest = { version = "0.13.5", optional = true, default-features = false, features = ["json"] }
 # The same package the integration tests link: Cargo resolves this path
 # dependency to the one `grafton-visca` instance of the test build, so types
 # from these helpers are the types the tests pass to the library.

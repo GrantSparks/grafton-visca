@@ -268,25 +268,75 @@ async fn http(uri: String, modern: bool) -> Client {
 }
 
 #[cfg(all(feature = "test-utils", feature = "mcp-http"))]
+async fn simulated_http() -> (Child, String) {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut child = simulation()
+        .args(["--http", "127.0.0.1:0"])
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let line = timeout(BUDGET, lines.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let uri = line
+        .strip_prefix("Listening at ")
+        .expect("printed local URL");
+    (child, uri.to_owned())
+}
+
+#[cfg(all(feature = "test-utils", feature = "mcp-http"))]
+#[tokio::test]
+async fn http_distinguishes_accepted_notifications_from_completed_session_deletion() {
+    use axum::http::StatusCode;
+    use grafton_visca_test_support::HttpClient;
+    let (mut child, uri) = simulated_http().await;
+    let client = HttpClient::builder().timeout(BUDGET).build().unwrap();
+    let post = || {
+        client
+            .post(&uri)
+            .header("accept", "application/json, text/event-stream")
+    };
+    let init = post()
+        .json(&json!({
+            "jsonrpc":"2.0", "method":"initialize", "id":1,
+            "params":{"protocolVersion":"2025-11-25","capabilities":{},
+                "clientInfo":{"name":"http-test","version":"1.0"}}
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(init.status(), StatusCode::OK);
+    let id = init.headers()["mcp-session-id"].clone();
+    assert!(init.text().await.unwrap().contains("2025-11-25"));
+    let notification = post()
+        .header("mcp-session-id", &id)
+        .header("mcp-protocol-version", "2025-11-25")
+        .json(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(notification.status(), StatusCode::ACCEPTED);
+    let deleted = client
+        .delete(&uri)
+        .header("mcp-session-id", id)
+        .header("mcp-protocol-version", "2025-11-25")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    assert!(deleted.bytes().await.unwrap().is_empty());
+    child.kill().await.unwrap();
+}
+
+#[cfg(all(feature = "test-utils", feature = "mcp-http"))]
 #[tokio::test]
 async fn standalone_http_rehearses_both_client_lifecycles() {
-    use tokio::io::{AsyncBufReadExt, BufReader};
     for modern in [false, true] {
-        let mut child = simulation()
-            .args(["--http", "127.0.0.1:0"])
-            .spawn()
-            .unwrap();
-        let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
-        let line = timeout(BUDGET, lines.next_line())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let uri = line
-            .strip_prefix("Listening at ")
-            .expect("printed local URL");
-        let client = http(uri.to_owned(), modern).await;
-        let second = http(uri.to_owned(), !modern).await;
+        let (mut child, uri) = simulated_http().await;
+        let client = http(uri.clone(), modern).await;
+        let second = http(uri, !modern).await;
         rehearse(&client).await;
         let read = call(
             &second,

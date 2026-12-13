@@ -1,10 +1,25 @@
 //! Loopback-only Streamable HTTP for local MCP clients.
 
 use super::{catalog::invalid, ViscaServer};
+use axum::{
+    http::{Method, StatusCode},
+    middleware::map_response,
+    response::Response,
+};
 use rmcp::transport::streamable_http_server::{
     session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
 };
 use std::future::Future;
+
+// rmcp's local manager awaits session removal before responding to DELETE,
+// but returns the same 202 it uses for queued notifications. Report a
+// completed, empty response so clients can distinguish the two outcomes.
+async fn session_response(method: Method, mut response: Response) -> Response {
+    if method == Method::DELETE && response.status() == StatusCode::ACCEPTED {
+        *response.status_mut() = StatusCode::NO_CONTENT;
+    }
+    response
+}
 
 impl ViscaServer {
     /// Serve Streamable HTTP on `/mcp` until `shutdown` completes.
@@ -32,7 +47,9 @@ impl ViscaServer {
             Default::default(),
             config,
         );
-        let router = axum::Router::new().route_service("/mcp", service);
+        let router = axum::Router::new()
+            .route_service("/mcp", service)
+            .route_layer(map_response(session_response));
         axum::serve(listener, router)
             .with_graceful_shutdown(async move {
                 shutdown.await;
