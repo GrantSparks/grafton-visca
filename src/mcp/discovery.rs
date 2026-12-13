@@ -332,6 +332,35 @@ impl From<crate::Error> for InputError {
 }
 
 impl InputError {
+    /// Narrow choices in dispatch order. For a property lookup, only
+    /// offer properties of the selected group and visible camera.
+    fn selection(mut visible: Vec<&Form>, args: &Object) -> Self {
+        if let Some(&first) = visible.first() {
+            for (field, _) in first.action.selectors() {
+                let chosen = args.get(field).and_then(Value::as_str);
+                let choices: BTreeSet<_> = visible
+                    .iter()
+                    .filter_map(|form| form.fields.get(field)?["const"].as_str())
+                    .collect();
+                if !chosen.is_some_and(|name| choices.contains(name)) {
+                    let message = if args.contains_key(field) {
+                        format!("Choose a supported {field} for this camera")
+                    } else {
+                        format!("Missing required field {field}")
+                    };
+                    return Self {
+                        error: invalid(message),
+                        details: Some(
+                            json!({"field":field,"expected":{"type":"string","enum":choices}}),
+                        ),
+                    };
+                }
+                visible.retain(|form| form.fields[field]["const"].as_str() == chosen);
+            }
+        }
+        invalid("This tool is unavailable. Check camera access and visca_capabilities").into()
+    }
+
     pub fn explain(self, value: &mut Value) {
         if let (Some(Value::Object(details)), Some(error)) =
             (self.details, value["error"].as_object_mut())
@@ -359,6 +388,17 @@ impl Target {
         } else {
             Vec::new()
         }
+    }
+
+    pub fn stop_axes(&self) -> Option<AffectedAxes> {
+        self.registration
+            .profile()
+            .stop_paths()
+            .rows()
+            .into_iter()
+            .flatten()
+            .map(|path| path.primary.axes())
+            .reduce(AffectedAxes::union)
     }
 
     pub fn build_forms(&self) -> Vec<Form> {
@@ -393,7 +433,7 @@ impl Target {
                     schema::describe("motion", "duration_ms", integer(1, MAX_DRIVE_MS)),
                     true,
                 );
-            } else if row.tracked() {
+            } else if row.selectable_wait() {
                 form = form.wait().timing("timeout_ms", DEFAULT_TIMEOUT);
             }
             forms.push(form);
@@ -410,7 +450,7 @@ impl Target {
         for key in self.raw.keys() {
             forms.push(Form::read(Property::Raw(key.clone())));
         }
-        if reg.profile().typed_stop_paths() != 0 {
+        if self.stop_axes().is_some() {
             forms.push(Form::new(Action::Stop));
         }
         let available = self.observable_axes();
@@ -461,9 +501,14 @@ impl Target {
     }
 
     pub fn form(&self, access: Access, tool: ToolId, args: &Object) -> Result<&Form, InputError> {
-        let form = self.forms().iter()
-            .find(|f| f.tool == tool && f.visible(access) && f.matches(args))
-            .ok_or_else(|| invalid("Unknown, unauthorized or unsupported action or property. Check visca_capabilities"))?;
+        let visible = self
+            .forms()
+            .iter()
+            .filter(|f| f.tool == tool && f.visible(access));
+        let form = visible
+            .clone()
+            .find(|f| f.matches(args))
+            .ok_or_else(|| InputError::selection(visible.collect(), args))?;
         form.validate(args)?;
         Ok(form)
     }

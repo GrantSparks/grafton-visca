@@ -134,6 +134,15 @@ fn every_advertised_action_and_property_has_a_preparable_example() -> crate::Res
                 let row = match selected.action {
                     Action::Read(super::read::Property::Inquiry(row)) => row,
                     Action::Write(row) => selected.bind(row, &args),
+                    Action::Stop => {
+                        let verification = target.halt_verification();
+                        if let Some(call) = verification.get("call") {
+                            check_call(&target, Access::Control, call)?;
+                        } else {
+                            assert_eq!(verification["source"], "unavailable");
+                        }
+                        continue;
+                    }
                     _ => continue,
                 };
                 assert!(covered.insert((row.group.name(), row.method)));

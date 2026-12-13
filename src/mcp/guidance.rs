@@ -85,12 +85,12 @@ impl Target {
         lookup
     }
 
-    pub fn check_motion(&self, selected: Option<crate::AffectedAxes>) -> Option<Value> {
+    fn check_motion(&self, selected: crate::AffectedAxes) -> Option<Value> {
         let supported = self.observable_axes();
-        let requested = axes(selected);
+        let requested = axes(Some(selected));
         let observed: Vec<_> = supported
             .into_iter()
-            .filter(|axis| selected.is_none() || requested.contains(axis))
+            .filter(|axis| requested.contains(axis))
             .collect();
         if observed.is_empty() {
             return None;
@@ -99,6 +99,15 @@ impl Target {
             ToolId::Motion,
             json!({"camera":self.name, "action":"is_moving", "axes":observed}),
         ))
+    }
+
+    pub fn halt_verification(&self) -> Value {
+        match self.stop_axes().and_then(|axes| self.check_motion(axes)) {
+            Some(check) => json!({"source":"position_samples","call":check,
+                "description":"Check for movement on the listed axes. Stable readings cannot establish physical rest."}),
+            None => json!({"source":"unavailable",
+                "description":"No stopped axis has a position inquiry. Verify rest independently."}),
+        }
     }
 
     pub fn verification(&self, row: &Row, args: &Object) -> Value {
@@ -124,7 +133,7 @@ impl Target {
             return read_verification(source, fields, row.drive().is_some());
         }
         if let Some(affected) = row.axes(self.registration.profile()) {
-            if let Some(check) = self.check_motion(Some(affected)) {
+            if let Some(check) = self.check_motion(affected) {
                 return json!({"source":"position_samples","call":check,
                     "description":"Check for movement. Stable samples cannot verify the intended shot."});
             }
@@ -160,22 +169,12 @@ pub(super) fn requested(args: &Object) -> Object {
         .collect()
 }
 
-pub(super) fn continue_observing(target: &Target, result: &mut Value, wait: &str) {
-    if !matches!(
-        result["status"].as_str(),
-        Some("admitted" | "observation_timeout" | "observation_interrupted")
-    ) {
-        return;
-    }
+pub(super) fn continue_observing(target: &Target, result: &mut Value, settle: bool) {
     if result["expires_in_ms"].as_u64().is_none_or(|ms| ms == 0) {
         result["next_action"] = json!("This operation reference expired. Check the camera before deciding. Do not repeat the write.");
         return;
     }
-    let wait = if wait == "settled" {
-        "settled"
-    } else {
-        "applied"
-    };
+    let wait = if settle { "settled" } else { "applied" };
     result["next_call"] = call(
         ToolId::Wait,
         json!({"camera":target.name,"operation":result["operation"],"wait":wait}),

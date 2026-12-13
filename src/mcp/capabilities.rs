@@ -6,7 +6,6 @@ use super::{
     intent::Selector,
     result, schema, tools, Access, Confirmation, Object, Target,
 };
-use crate::AffectedAxes;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -112,14 +111,11 @@ impl Target {
 
     fn motion_info(&self, access: Access) -> Value {
         let profile = self.registration.profile();
-        let stop_axes = profile
-            .stop_paths()
-            .rows()
-            .into_iter()
-            .flatten()
-            .filter(|_| access == Access::Control)
-            .map(|path| path.primary.axes())
-            .reduce(AffectedAxes::union);
+        let stop_axes = if access == Access::Control {
+            self.stop_axes()
+        } else {
+            None
+        };
         json!({
             "observable_axes":self.observable_axes(),
             "settlement_axes":axes(profile.settlement_axes()),
@@ -150,7 +146,13 @@ impl Target {
         let action = &primary.action;
         detail["confirmation"] = json!(action.confirm(policy));
         detail["description"] = json!(primary.tool.description());
-        if let Action::Write(row) = action {
+        if let Action::Motion(observation) = action {
+            detail["title"] = json!(observation.title());
+        } else if matches!(action, Action::Stop) {
+            detail["axes"] = json!(axes(self.stop_axes()));
+            detail["completion"] = json!("halt_report");
+            detail["verification"] = self.halt_verification();
+        } else if let Action::Write(row) = action {
             if row.intent.selector == Selector::Action {
                 detail["title"] = json!(row.action_title());
                 detail["description"] = json!(row.summary());
@@ -212,6 +214,7 @@ impl Target {
                 }
                 if let Some(source) = form.property() {
                     let mut entry = self.call_details(&[form], multi);
+                    entry["title"] = json!(source.title());
                     entry["source"] = json!(source.label());
                     entry["unit"] = json!(schema::unit(name, key));
                     entry["schema"] = source.shape(self);

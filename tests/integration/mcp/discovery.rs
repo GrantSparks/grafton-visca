@@ -357,6 +357,47 @@ async fn validation_and_authorization_precede_selection_and_io() {
     ] {
         error(&viewer, tool, args).await;
     }
+    let unavailable = error(&viewer, "visca_zoom", json!({"camera":"lectern"})).await;
+    assert!(unavailable["error"].get("expected").is_none());
+    let missing = error(
+        &viewer,
+        "visca_read",
+        json!({"camera":"lectern","group":"zoom"}),
+    )
+    .await;
+    assert_eq!(missing["error"]["field"], "property");
+    assert_eq!(
+        missing["error"]["expected"]["enum"],
+        view["groups"]["zoom"]["properties"]
+    );
+    let lookup = follow(&viewer, &missing["next_call"]).await;
+    assert_eq!(lookup["properties"]["position"]["title"], "Zoom position");
+    assert_eq!(lookup["actions"], json!({}));
+    let mistyped = error(
+        &operator,
+        "visca_drive_zoom",
+        json!({"camera":"lectern","direction":"up","duration_ms":250}),
+    )
+    .await;
+    assert_eq!(mistyped["error"]["field"], "direction");
+    assert_eq!(mistyped["error"]["expected"]["enum"], json!(["in", "out"]));
+    let missing_group = error(
+        &operator,
+        "visca_read",
+        json!({"camera":"lectern","property":"position"}),
+    )
+    .await;
+    assert_eq!(missing_group["error"]["field"], "group");
+    assert!(missing_group["error"]["expected"]["enum"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("zoom")));
+    let missing_action = error(&operator, "visca_motion", json!({"camera":"lectern"})).await;
+    assert_eq!(missing_action["error"]["field"], "action");
+    assert_eq!(
+        missing_action["error"]["expected"]["enum"],
+        json!(["is_moving", "wait_until_idle"])
+    );
     assert!(viewer
         .read_resource(ReadResourceRequestParams::new("visca://cameras/wide/zoom"))
         .await

@@ -1,7 +1,7 @@
 //! One read path for tools, resources, monitoring and read-only prompts.
 
 use super::{
-    catalog::{invalid, Job, Row},
+    catalog::{invalid, Group, Job, Row},
     discovery::{axes, AXES},
     lock, result, schema, Object, Target,
 };
@@ -22,6 +22,13 @@ pub(super) enum Observation {
 }
 
 impl Observation {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::IsMoving => "Check for movement",
+            Self::WaitUntilIdle => "Wait for stable position readings",
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::IsMoving => "is_moving",
@@ -39,6 +46,12 @@ pub(super) enum Property {
 }
 
 impl Property {
+    pub fn title(&self) -> String {
+        let (group, name) = self.names();
+        let group = Group::title(group).unwrap_or("Custom inquiry");
+        format!("{group} {}", name.replace('_', " "))
+    }
+
     pub fn names(&self) -> (&str, &str) {
         match self {
             Self::Inquiry(row) => (row.group.name(), row.method),
@@ -126,6 +139,16 @@ pub(super) fn millis(args: &Object, key: &str, default: Duration) -> Duration {
 }
 
 impl Target {
+    fn check_observation(&self, live: &super::session::Live) -> Result<()> {
+        if self.is_current(live.generation) {
+            Ok(())
+        } else {
+            Err(invalid(
+                "The camera session changed during inquiry. Read again.",
+            ))
+        }
+    }
+
     /// Only parameter-free property values are retained. Stale data never
     /// substitutes for the result of a fresh visca_read call.
     pub async fn read(&self, source: &Property, args: &Object, background: bool) -> Result<Value> {
@@ -169,11 +192,7 @@ impl Target {
                 } else {
                     value
                 };
-                if !self.is_current(live.generation) {
-                    return Err(invalid(
-                        "The camera session changed during inquiry. Read again.",
-                    ));
-                }
+                self.check_observation(&live)?;
                 reading["status"] = json!("fresh");
                 if source.automatic() {
                     lock(&self.last).insert(
@@ -263,6 +282,7 @@ impl Target {
             reply["moving"] = json!(false);
             reply["interval_ms"] = json!(interval.as_millis());
         }
+        self.check_observation(&live)?;
         reply["evidence"] = json!("position_samples");
         Ok(reply)
     }

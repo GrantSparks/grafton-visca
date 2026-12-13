@@ -143,11 +143,7 @@ impl ViscaServer {
                         .stop_all()
                         .await
                         .inspect_err(|e| target.failed(live.generation, e))?;
-                    let mut value = result::halt(report, false);
-                    if let Some(check) = target.check_motion(Some(crate::AffectedAxes::MOVEMENT)) {
-                        value["next_call"] = check;
-                    }
-                    result::scoped(target, "motion", value)
+                    result::stop_all(target, report)
                 }
                 Action::Motion(observation) => {
                     result::scoped(target, "motion", target.motion(*observation, args).await?)

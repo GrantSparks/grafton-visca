@@ -1,7 +1,7 @@
 //! One projection for calls, prompts, resources and operation observations.
 
 use super::{
-    catalog::{Kind, Row},
+    catalog::Row,
     discovery::{axes, Action, Form},
     guidance,
     intent::ToolId,
@@ -109,20 +109,30 @@ pub(super) fn call_failure(
     scoped(target, "capabilities", value)
 }
 
+fn with_verification(mut value: Value, verification: Value) -> Value {
+    if value.get("next_call").is_none() && verification["call"].is_object() {
+        value["next_call"] = verification["call"].clone();
+    }
+    value["verification"] = verification;
+    value
+}
+
+pub(super) fn stop_all(target: &Target, report: HaltReport) -> Value {
+    let value = with_verification(halt(report, false), target.halt_verification());
+    scoped(target, "motion", value)
+}
+
 pub(super) fn command(target: &Target, row: &Row, requested: &Object, mut value: Value) -> Value {
     value["group"] = json!(row.group.name());
     value["action"] = json!(row.intent.name);
     value["requested"] = json!(requested);
-    value["verification"] = target.verification(row, requested);
     if let Some(key) = row.setting() {
         value["unit"] = json!(schema::unit(row.group.name(), key));
     }
     if row.axes(target.registration.profile()).is_some() {
         value["rest"] = json!("unverified");
     }
-    if value.get("next_call").is_none() && value["verification"]["call"].is_object() {
-        value["next_call"] = value["verification"]["call"].clone();
-    }
+    let value = with_verification(value, target.verification(row, requested));
     scoped(target, row.group.name(), value)
 }
 
@@ -241,8 +251,8 @@ pub(super) fn output_schema(id: ToolId, forms: &[(&Form, &str)]) -> Object {
                 drive = true;
             } else {
                 applied = true;
-                operation |= row.kind != Kind::Plain;
-                admitted |= row.tracked();
+                operation |= row.tracked();
+                admitted |= row.selectable_wait();
             }
         }
     }
@@ -310,16 +320,7 @@ pub(super) fn output_schema(id: ToolId, forms: &[(&Form, &str)]) -> Object {
             properties["applied"] = json!({"type":"boolean","description":"True only when protocol application was confirmed."});
             properties["requested"] = json!({"type":"object"});
             properties["unit"] = json!({"type":"string"});
-            properties["verification"] =
-                json!({"type":"object","required":["source","description"]});
-            required.extend([
-                "group",
-                "action",
-                "admitted",
-                "applied",
-                "requested",
-                "verification",
-            ]);
+            required.extend(["group", "action", "admitted", "applied", "requested"]);
             if operation {
                 properties["operation"] = json!({"type":"string","format":"uuid"});
                 properties["expires_in_ms"] = json!({"type":"integer","minimum":0});
@@ -361,6 +362,10 @@ pub(super) fn output_schema(id: ToolId, forms: &[(&Form, &str)]) -> Object {
                 }
             }
         }
+    }
+    if id == ToolId::StopAll || applied || operation || drive {
+        properties["verification"] = json!({"type":"object","required":["source","description"]});
+        required.push("verification");
     }
     if id == ToolId::StopAll || drive {
         properties["halt_report"] = json!({"type":"object","required":["pan_tilt","zoom","focus"],

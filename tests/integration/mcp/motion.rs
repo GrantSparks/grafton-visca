@@ -69,6 +69,35 @@ async fn observation_timeout_keeps_the_original_move_while_ack_and_application_a
 }
 
 #[tokio::test(start_paused = true)]
+async fn incompatible_settlement_wait_offers_an_applied_wait_on_the_same_receipt() {
+    let fake = FakeCamera::acking(1);
+    let camera = session(&fake).await;
+    let service = server(&camera);
+    let client = connect(service.clone(), Operator::default(), false).await;
+    let stop = call(&client, "visca_zoom", json!({"action":"stop"})).await;
+    let reference = stop["operation"].as_str().unwrap();
+    let invalid = error(
+        &client,
+        "visca_wait",
+        json!({"operation":reference,"wait":"settled"}),
+    )
+    .await;
+    assert_eq!(
+        invalid["next_call"],
+        json!({"name":"visca_wait","arguments":{
+            "camera":"lectern","operation":reference,"wait":"applied"
+        }})
+    );
+    let applied = follow(&client, &invalid["next_call"]).await;
+    assert_eq!(applied["status"], "applied");
+    assert_eq!(applied["operation"], reference);
+    assert_eq!(applied["rest"], "unverified");
+    assert_eq!(fake.writes(), [ZOOM_STOP]);
+    service.shutdown().await.unwrap();
+    camera.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn resumed_wait_can_observe_a_late_ack_without_replaying_the_move() {
     let fake = FakeCamera::silent();
     let session = session(&fake).await;
@@ -224,12 +253,25 @@ async fn lost_drive_reply_still_gets_stop_and_a_partial_stop_is_never_reported_a
     let camera = session(&fake).await;
     let service = server(&camera);
     let client = connect(service.clone(), Operator::default(), false).await;
+    let caps = call(
+        &client,
+        "visca_capabilities",
+        json!({"group":"motion","action":"stop_all"}),
+    )
+    .await;
+    let stop = &caps["actions"]["stop_all"];
+    assert_eq!(stop["axes"], caps["motion"]["stop_axes"]);
+    assert_eq!(stop["completion"], "halt_report");
     let reply = error(&client, "visca_stop_all", json!({})).await;
     assert_eq!(reply["status"], "partial_failure");
     assert_eq!(reply["halt_report"]["pan_tilt"]["status"], "applied");
     assert_eq!(reply["halt_report"]["focus"]["status"], "applied");
     assert_eq!(reply["halt_report"]["zoom"]["status"], "error");
     assert_eq!(reply["rest"], "unverified");
+    assert_eq!(reply["verification"], stop["verification"]);
+    assert_eq!(reply["verification"]["source"], "position_samples");
+    assert_eq!(reply["next_call"], stop["verification"]["call"]);
+    assert_eq!(reply["next_call"]["arguments"]["axes"], stop["axes"]);
     assert_eq!(fake.writes(), [PT_STOP, ZOOM_STOP, FOCUS_STOP]);
     service.shutdown().await.unwrap();
     camera.close().await.unwrap();

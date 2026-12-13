@@ -269,9 +269,13 @@ impl Row {
     }
 
     pub fn tracked(&self) -> bool {
-        matches!(self.kind, Kind::Applied | Kind::Targeted)
-            && !self.stop()
-            && self.drive().is_none()
+        matches!(self.kind, Kind::Applied | Kind::Targeted) && self.drive().is_none()
+    }
+
+    /// A STOP goes directly to the owner and waits for application. Its
+    /// receipt is still observable if the original wait times out.
+    pub fn selectable_wait(&self) -> bool {
+        self.tracked() && !self.stop()
     }
 
     pub fn axes(&self, profile: &ProfileSpec) -> Option<AffectedAxes> {

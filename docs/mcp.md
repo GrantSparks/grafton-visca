@@ -262,6 +262,8 @@ On `admitted` or `observation_timeout`, follow `next_call` to observe the
 same operation with `visca_wait`. Check `expires_in_ms` before resuming.
 For example, a settled wait that times out returns the original camera,
 operation and `wait: "settled"` in the follow-up. This call sends no new move.
+If the camera supports settlement for some moves but this operation only
+reports application, the error offers `wait: "applied"` on the same receipt.
 
 Keep the opaque `operation` string for follow-up. Pass it with the same
 camera to `visca_wait`, optionally selecting `applied` or `settled` and a
@@ -304,7 +306,10 @@ pressure. `visca_stop_all` bypasses confirmation. Read each of `pan_tilt`,
 individual failures. A timed drive reports `not_requested` on other axes.
 If the drive reply was lost but STOP succeeded, `unconfirmed` means the
 server cannot establish drive application. `rest: "unverified"` still
-applies after an applied STOP.
+applies after an applied STOP. The `motion.stop_all` action details and
+result share a `verification` field. Its call samples only the axes with
+both a STOP path and a position inquiry. If none qualify, the source is
+`unavailable`.
 A lost connection or process crash can prevent delivery.
 
 Use `visca_motion` with `action: "is_moving"` and optional `window_ms`
@@ -470,8 +475,10 @@ or closing a session alone gives no assurance of rest.
 
 ## Compatibility
 
-The MCP features are an additive change after 2.0.0. Existing applications
-can keep the default blocking build, async signatures and Rust 1.98.
+These optional features add a new public API after 2.0.0. Under
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html) they call for
+a minor release (2.1.0 if shipped next). Existing applications can keep
+the default blocking build, async signatures and Rust 1.98.
 The shared motion owner treats Sony push autofocus release as a focus
 STOP. A halt can now release a held button on either native facade as
 well as MCP. Release uses the reserved STOP path and standard retry policy.

@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use super::{
     approval::Scope,
-    catalog::{invalid, Job, Row},
+    catalog::{invalid, Job, Kind, Row},
     discovery::axes,
     events, guidance, lock,
     read::{millis, text, DEFAULT_TIMEOUT},
@@ -180,11 +180,6 @@ impl Tracked {
         }
         let observe = async {
             let mut handle = self.handle.lock().await;
-            if settle && matches!(*handle, Handle::Applied(_)) {
-                return Err(invalid(
-                    "Only targeted operations support settlement. Use wait=applied",
-                ));
-            }
             handle.applied(remaining()).await?;
             self.applied.store(true, Ordering::Release);
             if let (true, Handle::Targeted(op)) = (settle, &mut *handle) {
@@ -217,7 +212,7 @@ impl Tracked {
     /// A resumed wait can see a later ACK without retaining a subscription
     /// for the entire lifetime of an idle reference.
     async fn watch_ack(&self, ctx: &Context, target: &Target, events: Option<events::Receiver>) {
-        if !self.row.tracked()
+        if self.row.stop()
             || self.ack.load(Ordering::Acquire)
             || self.applied.load(Ordering::Acquire)
         {
@@ -269,7 +264,17 @@ impl Tracked {
             format!("{} admitted operation {reference}", target.name),
         )
         .await;
-        let mut value = if wait == "admitted" {
+        // A camera may offer both kinds of receipt. Only the referenced
+        // operation can tell us which evidence is available for this wait.
+        let unsupported_settlement = wait == "settled" && self.row.kind != Kind::Targeted;
+        let mut value = if unsupported_settlement {
+            let mut value = result::failure(&invalid(
+                "This operation supports wait=applied. Only targeted moves support settlement.",
+            ));
+            value["error"]["field"] = json!("wait");
+            value["error"]["expected"] = json!({"type":"string","const":"applied"});
+            value
+        } else if wait == "admitted" {
             json!({"status":"admitted","rest":"unverified"})
         } else {
             let observe = self.wait(ctx, deadline, wait == "settled", cancel);
@@ -301,7 +306,18 @@ impl Tracked {
             .expires
             .saturating_duration_since(Instant::now())
             .as_millis());
-        guidance::continue_observing(target, &mut value, wait);
+        if unsupported_settlement
+            || matches!(
+                value["status"].as_str(),
+                Some("admitted" | "observation_timeout" | "observation_interrupted")
+            )
+        {
+            guidance::continue_observing(
+                target,
+                &mut value,
+                wait == "settled" && !unsupported_settlement,
+            );
+        }
         value
     }
 }
@@ -337,7 +353,7 @@ impl ViscaServer {
         row: &'static Row,
         args: &Object,
     ) -> Result<Value> {
-        let events = if row.tracked() && args.get("wait").is_none_or(|v| v != "admitted") {
+        let events = if row.selectable_wait() && args.get("wait").is_none_or(|v| v != "admitted") {
             // Subscribe before admission so an immediate ACK can be seen.
             target.bus.events.subscribe(live).await.ok()
         } else {
