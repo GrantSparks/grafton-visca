@@ -143,15 +143,6 @@ impl ViscaServer {
         }
         router
     }
-
-    fn owns_tool(&self, name: &str) -> bool {
-        name == "visca_cameras"
-            || self
-                .fleet
-                .targets
-                .values()
-                .any(|t| t.forms().iter().any(|f| f.tool == name))
-    }
 }
 
 impl<H: ServerHandler> Mounted<H> {
@@ -259,7 +250,7 @@ impl<H: ServerHandler> ServerHandler for Mounted<H> {
     );
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        if self.cameras.owns_tool(name) {
+        if super::discovery::known_tool(name) {
             return self.cameras.get_tool(name);
         }
         self.router
@@ -268,7 +259,7 @@ impl<H: ServerHandler> ServerHandler for Mounted<H> {
             .or_else(|| self.host.get_tool(name))
     }
     async fn call_tool(&self, req: CallToolRequestParams, ctx: Context) -> Rpc<CallToolResponse> {
-        if self.cameras.owns_tool(&req.name) {
+        if super::discovery::known_tool(&req.name) {
             return self.cameras.call_tool(req, ctx).await;
         }
         if let Some(router) = &self.router {
@@ -278,6 +269,12 @@ impl<H: ServerHandler> ServerHandler for Mounted<H> {
                     .call(ToolCallContext::new(&self.host, req, ctx))
                     .await;
             }
+        }
+        if self.host.get_info().capabilities.tools.is_none() {
+            return Err(ErrorData::invalid_params(
+                "Unknown tool. Check tools/list.",
+                None,
+            ));
         }
         self.host.call_tool(req, ctx).await
     }

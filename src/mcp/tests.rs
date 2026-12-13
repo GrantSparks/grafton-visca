@@ -71,7 +71,10 @@ fn every_advertised_action_and_property_has_a_preparable_example() -> crate::Res
                 );
             }
             let args = form.example();
-            let action = target.action(Access::Control, &form.tool, &args)?;
+            let action = &target
+                .form(Access::Control, &form.tool, &args)
+                .map_err(|problem| problem.error)?
+                .action;
             let row = match action {
                 Action::Read(super::read::Property::Inquiry(row)) | Action::Write(row) => row,
                 _ => continue,
@@ -90,7 +93,7 @@ fn every_advertised_action_and_property_has_a_preparable_example() -> crate::Res
                     row.method
                 );
             }
-            assert!(target.action(Access::ReadOnly, &form.tool, &args).is_err());
+            assert!(target.form(Access::ReadOnly, &form.tool, &args).is_err());
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -98,42 +101,40 @@ fn every_advertised_action_and_property_has_a_preparable_example() -> crate::Res
 }
 
 #[test]
-fn a_read_and_its_setter_share_property_names_and_schemas() -> crate::Result<()> {
+fn reads_and_setters_share_representations_and_units_but_have_distinct_domains() -> crate::Result<()>
+{
     let mut count = 0;
     for &id in ProfileId::all() {
         let target = target(id)?;
         for source in target.properties() {
-            let (noun, key) = source.names();
-            let Some(setter) = target.row(noun, &format!("set_{key}")) else {
+            let (group, key) = source.names();
+            let Some(setter) = target.setter(group, key) else {
                 continue;
             };
-            let fields = setter.parameters(&target.registration);
-            let mut value = source.shape(&target);
-            let mut field = fields[key].clone();
-            if (noun, key) == ("pan_tilt", "limit") {
-                let position = &mut value["properties"]["position"];
-                assert_eq!(position["anyOf"][1]["type"], "null", "clear_limit");
-                *position = position["anyOf"][0].take();
-            }
-            for shape in [&mut value, &mut field] {
-                if let Some(s) = shape.as_object_mut() {
-                    s.remove("description");
-                }
-            }
-            if (noun, key) == ("image", "picture_effect") {
-                // The decoder preserves even unlisted extension codes.
+            let read = source.shape(&target);
+            let field = &setter.fields[key];
+            let validator = jsonschema::validator_for(&read)
+                .map_err(|error| super::catalog::invalid(error.to_string()))?;
+            let sample = &setter.example()[key];
+            assert!(
+                validator.is_valid(sample),
+                "{id}: {group}.{key} {sample} must be readable as {read}"
+            );
+            assert_eq!(
+                field["description"],
+                super::schema::unit(group, key),
+                "{group}.{key}"
+            );
+            if (group, key) == ("pan_tilt", "limit") {
                 assert_eq!(
-                    value,
-                    super::schema::shape::<crate::types::PictureEffectMode>()
+                    read["properties"]["position"]["anyOf"][1]["type"], "null",
+                    "clear_limit"
                 );
-                let caps = target.registration.profile().capabilities();
-                assert_eq!(
-                    field["enum"],
-                    serde_json::json!(caps.image.as_ref().map(|i| &i.picture_effects))
-                );
-                continue;
             }
-            assert_eq!(value, field, "{id}: {noun}.{key}");
+            if (group, key) == ("zoom", "position") && id == ProfileId::PtzOpticsG2 {
+                assert_eq!(read["maximum"], 0x7fff);
+                assert_eq!(field["maximum"], 0x4000);
+            }
             count += 1;
         }
     }

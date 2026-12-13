@@ -223,16 +223,28 @@ impl Row {
             })
             .collect();
         if self.method == "set_limit" {
-            let shape = schema::object(&fields, &["corner".to_owned(), "position".to_owned()]);
+            let mut shape = schema::object(&fields, &["corner".to_owned(), "position".to_owned()]);
+            shape["description"] = json!(schema::unit(self.noun, "limit"));
             Object::from_iter([("limit".to_owned(), shape)])
         } else {
             fields
         }
     }
 
-    pub fn response(&self, reg: &TargetRegistration) -> Option<Value> {
-        self.response
-            .map(|schema| schema::narrow(reg, self, self.method, schema()))
+    /// Use the checked decoder's domain. A profile may restrict writes
+    /// more narrowly, even for the same named property.
+    pub fn response(&self) -> Option<Value> {
+        self.response.map(|shape| match (self.noun, self.method) {
+            ("presets", "separate_duration") => schema::preset_duration(),
+            _ => shape(),
+        })
+    }
+
+    pub fn setting(&self) -> Option<&'static str> {
+        match (self.noun, self.method) {
+            ("pan_tilt", "absolute") => Some("position"),
+            _ => self.method.strip_prefix("set_"),
+        }
     }
 
     pub fn has_parameters(&self) -> bool {

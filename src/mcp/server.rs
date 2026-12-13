@@ -45,6 +45,14 @@ impl ViscaServer {
         ctx: Context,
         links: bool,
     ) -> Rpc<CallToolResponse> {
+        // Routing errors are protocol errors. Once routed, bad arguments,
+        // unsupported controls and permission failures are tool results.
+        if !super::discovery::known_tool(&request.name) {
+            return Err(ErrorData::invalid_params(
+                "Unknown tool. Check tools/list.",
+                None,
+            ));
+        }
         let empty = Object::new();
         let args = request.arguments.as_ref().unwrap_or(&empty);
         let selection = if request.name == "visca_cameras" {
@@ -63,7 +71,16 @@ impl ViscaServer {
                 }
                 return Ok(result::response(self.cameras(&ctx), links));
             };
-            let action = target.action(access, &request.name, args)?;
+            let form = match target.form(access, &request.name, args) {
+                Ok(form) => form,
+                Err(problem) => {
+                    let mut value =
+                        result::call_failure(selected, &request.name, args, &problem.error);
+                    problem.explain(&mut value);
+                    return Ok(result::response(value, links));
+                }
+            };
+            let action = &form.action;
             let value = match action {
                 Action::Capabilities(_) => target.capabilities(
                     access,
@@ -139,8 +156,8 @@ impl ViscaServer {
         &self,
         ctx: &Context,
         args: &Object,
-    ) -> crate::Result<&Arc<Target>> {
-        self.select(ctx, camera(args)?).map(|(target, _)| target)
+    ) -> crate::Result<(&Arc<Target>, super::Access)> {
+        self.select(ctx, camera(args)?)
     }
 }
 

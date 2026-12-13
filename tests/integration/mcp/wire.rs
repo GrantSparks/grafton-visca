@@ -1,6 +1,5 @@
 use super::*;
 use grafton_visca::{config::TransportKind, transport::AddressingMode};
-use grafton_visca_test_support::jsonschema;
 
 const ZOOM_VALUE: &[u8] = &[0x90, 0x50, 0x01, 0, 0, 0, 0xff];
 

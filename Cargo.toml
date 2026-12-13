@@ -88,7 +88,7 @@ runtime-smol = ["async", "dep:smol", "dep:async-io", "dep:libc", "dep:socket2"]
 # The embedded handler and stdio server share Tokio camera sessions. Keep the
 # HTTP stack, client test drivers and simulator out of the stdio library.
 mcp = [
-    "runtime-tokio", "tokio/signal", "schemars", "dep:rmcp", "dep:uuid",
+    "runtime-tokio", "tokio/signal", "schemars", "dep:rmcp", "dep:uuid", "dep:jsonschema",
     "grafton-visca-test-support/mcp",
 ]
 mcp-http = [
@@ -120,6 +120,7 @@ ts-rs = ["serde", "dep:ts-rs"]
 test-utils = ["grafton-visca-test-support/test-utils"]
 
 [dependencies]
+jsonschema = { version = "0.66", optional = true, default-features = false }
 rmcp = { version = "3.13", optional = true, default-features = false, features = ["base64", "server", "transport-io", "elicitation"] }
 uuid = { version = "1.29.3", optional = true, features = ["v4"] }
 axum = { version = "0.8.9", optional = true, default-features = false, features = ["http1", "tokio"] }

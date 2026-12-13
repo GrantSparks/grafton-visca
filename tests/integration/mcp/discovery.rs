@@ -1,6 +1,6 @@
 use super::*;
 use grafton_visca::{config::TransportOptions, profiles::ProfileSpec};
-use grafton_visca_test_support::{jsonschema, profile_fixtures::CombinedZoomTypedSupport};
+use grafton_visca_test_support::profile_fixtures::CombinedZoomTypedSupport;
 
 fn lazy(profile: ProfileSpec, endpoint: &str) -> SessionConfig {
     SessionConfig::new(profile).with_transport(TransportOptions::tcp(endpoint))
@@ -60,7 +60,7 @@ async fn profiles_tools_and_examples_are_exact_without_connecting() {
     .await;
     assert_eq!(
         caps["nouns"]["zoom"]["properties"]["position"]["schema"]["maximum"],
-        0x4000
+        0x7fff
     );
     assert_eq!(
         caps["motion"]["stop_axes"],
@@ -392,4 +392,83 @@ async fn validation_and_authorization_precede_selection_and_io() {
     server.shutdown().await.unwrap();
     one.close().await.unwrap();
     two.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn unknown_tool_is_a_protocol_error_before_camera_selection() {
+    let first = FakeCamera::silent();
+    let second = FakeCamera::silent();
+    let a = session(&first).await;
+    let b = session(&second).await;
+    let server = ViscaServer::builder()
+        .camera("lectern", a.camera::<PtzOpticsG2>(CAMERA).unwrap())
+        .camera("wide", b.camera::<PtzOpticsG2>(CAMERA).unwrap())
+        .build()
+        .unwrap();
+    let client = connect(server.clone(), Operator::default(), true).await;
+    let response = client
+        .call_tool(request("visca_unknown_tool", json!({})))
+        .await;
+    server.shutdown().await.unwrap();
+    a.close().await.unwrap();
+    b.close().await.unwrap();
+    assert!(first.writes().is_empty() && second.writes().is_empty());
+    match response {
+        Err(rmcp::service::ServiceError::McpError(err)) => {
+            assert_eq!(err.code, ErrorCode::INVALID_PARAMS)
+        }
+        other => panic!("Unrecognized tool should return a protocol error, got {other:?}"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn zoom_validation_reports_the_selected_cameras_limit() {
+    let fake = FakeCamera::silent();
+    let session = session(&fake).await;
+    let server = server(&session);
+    let client = connect(server.clone(), Operator::default(), true).await;
+    let caps = call(&client, "visca_capabilities", json!({"noun":"zoom"})).await;
+    let max = &caps["nouns"]["zoom"]["actions"]["set_position"]["arguments"]["position"]["maximum"];
+    let reply = error(
+        &client,
+        "visca_zoom",
+        json!({"action":"set_position","position":55555}),
+    )
+    .await;
+    server.shutdown().await.unwrap();
+    session.close().await.unwrap();
+    assert!(fake.writes().is_empty());
+    assert_eq!(max, 16384);
+    assert_eq!(reply["error"]["field"], "position");
+    assert_eq!(reply["error"]["unit"], "position_code");
+    assert_eq!(reply["error"]["expected"]["minimum"], 0);
+    assert_eq!(reply["error"]["expected"]["maximum"], *max);
+    assert!(
+        reply["error"].to_string().contains(&max.to_string()),
+        "{reply}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn fresh_zoom_values_conform_to_the_advertised_read_schema() {
+    let fake = FakeCamera::new(|frame, reply| {
+        assert_eq!(frame, READ_ZOOM);
+        reply.reply([0x90, 0x50, 6, 0, 0, 0, 0xff]);
+    });
+    let session = session(&fake).await;
+    let server = server(&session);
+    let client = connect(server.clone(), Operator::default(), true).await;
+    let caps = call(&client, "visca_capabilities", json!({"noun":"zoom"})).await;
+    let reading = result(&client, "visca_read", read("lectern")).await;
+    let data = reading.structured_content.unwrap();
+    server.shutdown().await.unwrap();
+    session.close().await.unwrap();
+    assert_eq!(fake.writes(), [READ_ZOOM]);
+    assert_eq!(data["status"], "fresh");
+    assert_eq!(data["value"], 24576);
+    assert_eq!(data["write_warning"]["allowed"]["maximum"], 16384);
+    validate(
+        &caps["nouns"]["zoom"]["properties"]["position"]["schema"],
+        &data["value"],
+    );
 }

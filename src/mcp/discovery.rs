@@ -8,7 +8,7 @@ use super::{
     schema::{self, integer},
     Access, Confirmation, Context, Object, Target, ViscaServer,
 };
-use crate::{types::AffectedAxes, Result};
+use crate::types::AffectedAxes;
 use rmcp::model::{Tool, ToolAnnotations};
 use serde_json::{json, Value};
 use std::{
@@ -32,6 +32,23 @@ pub(super) fn axes(axes: Option<AffectedAxes>) -> Vec<&'static str> {
         .filter(|(_, a)| axes.is_some_and(|set| set.contains(*a)))
         .map(|(name, _)| name)
         .collect()
+}
+
+pub(super) fn known_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "visca_cameras"
+            | "visca_capabilities"
+            | "visca_read"
+            | "visca_stop_all"
+            | "visca_motion"
+            | "visca_wait"
+            | "visca_cancel"
+    ) || name.strip_prefix("visca_").is_some_and(|noun| {
+        super::catalog::ROWS
+            .iter()
+            .any(|row| row.kind != Kind::Read && row.noun == noun)
+    })
 }
 
 pub(super) enum Action {
@@ -115,6 +132,7 @@ pub(super) struct Form {
     pub action: Action,
     pub fields: Object,
     required: Vec<String>,
+    validator: std::sync::OnceLock<crate::Result<jsonschema::Validator>>,
 }
 
 impl Form {
@@ -128,6 +146,7 @@ impl Form {
             action,
             fields: Object::new(),
             required: Vec::new(),
+            validator: Default::default(),
         }
         .parameters(fields)
     }
@@ -238,7 +257,10 @@ impl Form {
         if multi && !shared_camera {
             required.push("camera".to_owned());
         }
-        let mut shape = schema::object(&fields, &required);
+        self.constraints(schema::object(&fields, &required))
+    }
+
+    fn constraints(&self, mut shape: Value) -> Value {
         if matches!(self.action, Action::Write(_)) && self.fields.contains_key("wait") {
             shape["not"] = json!({"required":["wait","timeout_ms"],"properties":{"wait":{"const":"admitted"}}});
         }
@@ -251,45 +273,102 @@ impl Form {
             .all(|(k, v)| args.get(k).and_then(Value::as_str) == Some(v))
     }
 
-    fn validate(&self, args: &Object) -> Result<()> {
-        for key in &self.required {
-            if !args.contains_key(key) {
-                return Err(invalid(format!("Missing required field {key}")));
-            }
-        }
-        for (key, value) in args {
-            if key == "camera" {
-                continue;
-            }
-            let Some(shape) = self.fields.get(key) else {
-                return Err(invalid(format!("Unexpected field {key} for this action")));
-            };
-            if schema::null(value) {
-                return Err(invalid(format!(
-                    "Omit optional fields instead of sending null for {key}"
-                )));
-            }
-            if let Some(values) = shape["enum"].as_array() {
-                if !values.contains(value) {
-                    return Err(invalid(format!("Choose {key} from {}", shape["enum"])));
-                }
-            }
-            if key.ends_with("_ms")
-                && value
-                    .as_u64()
-                    .is_none_or(|v| v == 0 || v > shape["maximum"].as_u64().unwrap_or(MAX_WAIT_MS))
+    pub(super) fn validate(&self, args: &Object) -> Result<(), InputError> {
+        // Selection has already checked the camera's name and access.
+        // All remaining constraints come from this camera's exact variant.
+        let validator = self
+            .validator
+            .get_or_init(|| {
+                let mut fields = self.fields.clone();
+                fields.insert("camera".into(), json!({"type":"string"}));
+                let schema = self.constraints(schema::object(&fields, &self.required));
+                jsonschema::validator_for(&schema)
+                    .map_err(|_| invalid("Invalid camera input schema"))
+            })
+            .as_ref()
+            .map_err(|e| InputError::from(e.clone()))?;
+        let input = Value::Object(args.clone());
+        let Err(error) = validator.validate(&input) else {
+            return Ok(());
+        };
+        let field = error.instance_path().as_str().split('/').nth(1);
+        let unexpected = args
+            .keys()
+            .find(|k| *k != "camera" && !self.fields.contains_key(*k));
+        let missing = self.required.iter().find(|k| !args.contains_key(*k));
+        let key = unexpected.or(missing).map(String::as_str).or(field);
+        let shape = key.and_then(|k| self.fields.get(k));
+        let message = if let Some(extra) = unexpected {
+            format!("Unexpected field {extra} for this action")
+        } else if let Some(missing) = missing {
+            format!("Missing required field {missing}")
+        } else if let Some(key) = key {
+            if args.get(key).is_some_and(schema::null) {
+                format!("Omit optional fields instead of sending null for {key}")
+            } else if let Some((min, max)) =
+                shape.and_then(|s| s.get("minimum").zip(s.get("maximum")))
             {
-                return Err(invalid(format!(
-                    "{key} must be a positive whole number of milliseconds up to {}",
-                    shape["maximum"]
-                )));
+                let unit = schema::unit(self.action.noun().unwrap_or_default(), key);
+                format!("Choose {key} from {min} through {max} ({unit})")
+            } else {
+                format!("Invalid {key}. Check the allowed values in visca_capabilities.")
             }
+        } else if args.get("wait").is_some_and(|v| v == "admitted")
+            && args.contains_key("timeout_ms")
+        {
+            "Omit timeout_ms when wait is admitted. It only bounds observation.".to_owned()
+        } else {
+            "Invalid combination of arguments. Check visca_capabilities.".to_owned()
+        };
+        let details = key.map(|field| {
+            let mut details = json!({"field":field});
+            if let Some(shape) = shape {
+                details["unit"] =
+                    json!(schema::unit(self.action.noun().unwrap_or_default(), field));
+                details["expected"] = shape.clone();
+            }
+            details
+        });
+        Err(InputError {
+            error: invalid(message),
+            details,
+        })
+    }
+}
+
+/// Structured correction data stays local to the MCP boundary. A profile
+/// or access mismatch must never disclose a hidden action's fields.
+pub(super) struct InputError {
+    pub error: crate::Error,
+    details: Option<Value>,
+}
+
+impl From<crate::Error> for InputError {
+    fn from(error: crate::Error) -> Self {
+        Self {
+            error,
+            details: None,
         }
-        Ok(())
+    }
+}
+
+impl InputError {
+    pub fn explain(self, value: &mut Value) {
+        if let (Some(Value::Object(details)), Some(error)) =
+            (self.details, value["error"].as_object_mut())
+        {
+            error.extend(details);
+        }
     }
 }
 
 impl Target {
+    pub fn setter(&self, group: &str, property: &str) -> Option<&Form> {
+        self.forms().iter().find(|form| {
+            matches!(form.action, Action::Write(row) if row.noun == group && row.setting() == Some(property))
+        })
+    }
+
     pub fn properties(&self) -> impl Iterator<Item = &Property> {
         self.forms().iter().filter_map(Form::property)
     }
@@ -391,17 +470,12 @@ impl Target {
             .collect()
     }
 
-    pub fn action(&self, access: Access, name: &str, args: &Object) -> Result<&Action> {
+    pub fn form(&self, access: Access, name: &str, args: &Object) -> Result<&Form, InputError> {
         let form = self.forms().iter()
             .find(|f| f.tool == name && f.visible(access) && f.matches(args))
             .ok_or_else(|| invalid("Unknown, unauthorized or unsupported action or property. Check visca_capabilities"))?;
         form.validate(args)?;
-        if args.get("wait").is_some_and(|v| v == "admitted") && args.contains_key("timeout_ms") {
-            return Err(invalid(
-                "timeout_ms bounds observation only. Omit it for admission",
-            ));
-        }
-        Ok(&form.action)
+        Ok(form)
     }
 
     pub fn summary(&self, access: Access) -> Value {

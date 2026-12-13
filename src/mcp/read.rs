@@ -58,7 +58,7 @@ impl Property {
     pub fn shape(&self, target: &Target) -> Value {
         let reg = &target.registration;
         match self {
-            Self::Inquiry(row) => row.response(reg).unwrap_or_else(|| json!({})),
+            Self::Inquiry(row) => row.response().unwrap_or_else(|| json!({})),
             Self::Mirror(_) => json!({"type":"boolean"}),
             Self::Raw(_) => json!({"type":"array","items":schema::integer(0,255)}),
             Self::Cache(key) => {
@@ -85,6 +85,18 @@ impl Property {
         value["property"] = json!(property);
         value["source"] = json!(self.label());
         value["unit"] = json!(schema::unit(noun, property));
+        if let (Self::Inquiry(_), Some(observed), Some(setter)) =
+            (self, value.get("value"), target.setter(noun, property))
+        {
+            let mut args = setter.example();
+            args.insert(property.to_owned(), observed.clone());
+            if setter.validate(&args).is_err() {
+                value["write_warning"] = json!({
+                    "message":"This reading is outside the camera's writable values. Do not use it as a target.",
+                    "allowed":setter.fields[property]
+                });
+            }
+        }
         result::scoped(target, noun, value)
     }
 
@@ -157,6 +169,11 @@ impl Target {
                 } else {
                     value
                 };
+                if !self.is_current(live.generation) {
+                    return Err(invalid(
+                        "The camera session changed during inquiry. Read again.",
+                    ));
+                }
                 reading["status"] = json!("fresh");
                 if source.automatic() {
                     lock(&self.last).insert(

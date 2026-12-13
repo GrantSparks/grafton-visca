@@ -125,3 +125,41 @@ async fn a_slow_camera_cannot_block_an_independent_sony_udp_owner() {
     assert_eq!(slow.await.unwrap().structured_content.unwrap()["value"], 1);
     server.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn shot_plan_reflects_the_connection_it_just_opened() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = ViscaServer::builder()
+        .connection(config(&listener), [("lectern", CAMERA)])
+        .build()
+        .unwrap();
+    let client = connect(server.clone(), Operator::default(), true).await;
+    let peer = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        receive(&mut stream, READ_ZOOM).await;
+        stream
+            .write_all(&[0x90, 0x50, 1, 0, 0, 0, 0xff])
+            .await
+            .unwrap();
+        stream
+    });
+    let prompt = timeout(
+        BUDGET,
+        client.get_prompt(GetPromptRequestParams::new("visca_shot_plan")),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let _stream = peer.await.unwrap();
+    let cameras = call(&client, "visca_cameras", json!({})).await;
+    server.shutdown().await.unwrap();
+    let text = &prompt.messages[0].content.as_text().unwrap().text;
+    let (_, json) = text.split_once('\n').unwrap();
+    let data: Value = serde_json::from_str(json).unwrap();
+    assert_eq!(data["reading"]["value"], 4096);
+    assert_eq!(data["read_schema"]["maximum"], 32767);
+    assert_eq!(data["write_schema"]["maximum"], 16384);
+    assert_eq!(data["can_control"], false);
+    assert_eq!(cameras["cameras"][0]["status"], "online");
+    assert_eq!(data["status"], cameras["cameras"][0]["status"]);
+}

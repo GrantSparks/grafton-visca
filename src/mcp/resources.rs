@@ -253,7 +253,7 @@ impl ViscaServer {
         args: Object,
         links: bool,
     ) -> Result<GetPromptResponse> {
-        let target = self.prompt_camera(ctx, &args)?;
+        let (target, access) = self.prompt_camera(ctx, &args)?;
         let shot = name == SHOT;
         if !prompt_name(name)
             || args.iter().any(|(key, v)| {
@@ -290,27 +290,40 @@ impl ViscaServer {
         } else {
             zoom().or_else(|| target.automatic().next())
         };
-        let mut data = target.summary(self.fleet.policy.access(ctx, &target.name));
+        let mut observation = json!({});
         if let Some(source) = property {
-            data["schema"] = source.shape(target);
+            observation["read_schema"] = source.shape(target);
+            let setter = target.setter("zoom", "position");
+            if shot {
+                observation["can_control"] = json!(access == Access::Control && setter.is_some());
+                if let Some(setter) = setter {
+                    observation["write_schema"] = setter.fields["position"].clone();
+                }
+            }
             if let Some(position) = args.get("position") {
                 let code = position
                     .as_str()
-                    .and_then(|s| s.parse::<u16>().ok())
+                    .and_then(|s| s.parse::<u64>().ok())
                     .ok_or_else(|| invalid("Expected a decimal position code"))?;
-                let row = target
-                    .row("zoom", "set_position")
-                    .ok_or_else(|| invalid("This camera cannot set zoom position"))?;
-                let mut fields = Object::new();
+                let setter =
+                    setter.ok_or_else(|| invalid("This camera cannot set zoom position"))?;
+                let mut fields = setter.example();
                 fields.insert("position".to_owned(), json!(code));
-                target.prepare(None, row, &fields, false)?;
-                data["requested_position"] = json!(code);
+                setter.validate(&fields).map_err(|problem| problem.error)?;
+                observation["requested_position"] = json!(code);
+                observation["within_range"] = json!(true);
             }
             let arguments = Object::new();
-            data["reading"] = tokio::select! {
+            observation["reading"] = tokio::select! {
                 _ = ctx.ct.cancelled()=>return Err(invalid("Request cancelled")),
                 reading = target.read(source,&arguments,false)=>reading.unwrap_or_else(|e|target.unavailable(source,&e)),
             };
+        }
+        // A first inquiry may have connected the bus. Its successful result
+        // was checked against that connection generation in Target::read.
+        let mut data = target.summary(access);
+        if let (Value::Object(data), Value::Object(fields)) = (&mut data, observation) {
+            data.extend(fields);
         }
         let instruction = if shot {
             "Plan this shot within the zoom range. Describe how to verify the result. Leave the camera unchanged."
@@ -373,8 +386,8 @@ impl ViscaServer {
                         .map(|p| p.names().1.to_owned()),
                 ),
                 "position" if prompt == Some(SHOT) => {
-                    if let Some(shape) = zoom.and_then(|r| r.response(&target.registration)) {
-                        if let Some(max) = shape["maximum"].as_u64() {
+                    if let Some(setter) = target.setter("zoom", "position") {
+                        if let Some(max) = setter.fields["position"]["maximum"].as_u64() {
                             values.extend(
                                 [0, 4096, max]
                                     .into_iter()

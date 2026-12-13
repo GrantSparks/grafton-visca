@@ -1,6 +1,6 @@
 //! Wire shapes and profile-dependent value domains.
 
-use super::catalog::{Kind, Row};
+use super::catalog::Row;
 use crate::{
     capabilities::{CapabilityDomain, CapabilityRange, PanTiltWireCodec, TypedSupportSurface},
     TargetRegistration,
@@ -86,6 +86,10 @@ fn pan_tilt_speed(caps: &crate::capabilities::PanTiltCaps, position: bool) -> Va
     speed(pair)
 }
 
+pub(super) fn preset_duration() -> Value {
+    json!({"type":"integer","minimum":1000,"maximum":99000,"multipleOf":100})
+}
+
 /// Constrain a checked union type with the selected target's actual domains.
 /// The request constructor and owner remain authoritative at execution.
 pub(super) fn narrow(reg: &TargetRegistration, row: &Row, key: &str, mut shape: Value) -> Value {
@@ -139,9 +143,7 @@ pub(super) fn narrow(reg: &TargetRegistration, row: &Row, key: &str, mut shape: 
                             shape = range(r);
                         }
                     }
-                    "separate_duration" => {
-                        shape = json!({"type":"integer","minimum":1000,"maximum":99000,"multipleOf":100})
-                    }
+                    "separate_duration" => shape = preset_duration(),
                     _ => {}
                 }
             }
@@ -187,7 +189,7 @@ pub(super) fn narrow(reg: &TargetRegistration, row: &Row, key: &str, mut shape: 
                     "gamma" => i.gamma_range.map(range),
                     // Inquiry replies preserve unlisted model-specific codes.
                     // Only the setter requires the profile's write inventory.
-                    "picture_effect" if row.kind != Kind::Read => Some(choices(&i.picture_effects)),
+                    "picture_effect" => Some(choices(&i.picture_effects)),
                     _ => None,
                 }
                 .unwrap_or(shape);
@@ -206,7 +208,7 @@ pub(super) fn narrow(reg: &TargetRegistration, row: &Row, key: &str, mut shape: 
 
 pub(super) fn unit(noun: &str, key: &str) -> &'static str {
     match (noun, key) {
-        ("pan_tilt", "position" | "offset") => "degrees",
+        ("pan_tilt", "position" | "offset" | "limit") => "degrees",
         ("zoom" | "focus", "position" | "near_limit" | "clear_image_position") => "position_code",
         (_, "normalized") => "unit_interval",
         (_, "duration_ms" | "timeout_ms" | "interval_ms" | "window_ms" | "separate_duration") => {

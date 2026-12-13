@@ -267,3 +267,39 @@ async fn tools_and_prompts_can_be_merged_independently() {
     server.shutdown().await.unwrap();
     session.close().await.unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn unknown_tool_is_a_protocol_error_and_known_invalid_input_is_a_tool_error() {
+    let fake = FakeCamera::silent();
+    let camera = session(&fake).await;
+    let server = server(&camera);
+    let mut router = Router::new(Empty);
+    router.tool_router.merge(server.tool_router());
+    let clients = [
+        connect(server.clone(), Operator::default(), false).await,
+        connect(server.mount(Empty), Operator::default(), true).await,
+        connect(router, Operator::default(), false).await,
+    ];
+    for client in clients {
+        for args in [json!({}), json!({"camera":"lectern"})] {
+            let answer = client.call_tool(request("visca_unknown_tool", args)).await;
+            assert!(
+                matches!(answer, Err(rmcp::service::ServiceError::McpError(err))
+                if err.code == ErrorCode::INVALID_PARAMS)
+            );
+        }
+        for value in [32767, 55555] {
+            let invalid = error(
+                &client,
+                "visca_zoom",
+                json!({"action":"set_position","position":value}),
+            )
+            .await;
+            assert_eq!(invalid["camera"], "lectern");
+            assert_eq!(invalid["error"]["expected"]["maximum"], 16384);
+        }
+    }
+    assert!(fake.writes().is_empty());
+    server.shutdown().await.unwrap();
+    camera.close().await.unwrap();
+}
