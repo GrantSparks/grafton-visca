@@ -272,6 +272,8 @@ fn ecosystem_derive_test_and_extension_inventory_is_documented() {
         "async",
         "runtime-tokio",
         "runtime-smol",
+        "mcp",
+        "mcp-http",
         "transport-serial",
         "transport-serial-tokio",
         "serde",
@@ -359,6 +361,8 @@ fn ecosystem_feature_inventory_matches_cargo_manifest() {
         [
             "async",
             "blocking",
+            "mcp",
+            "mcp-http",
             "runtime-smol",
             "runtime-tokio",
             "schemars",

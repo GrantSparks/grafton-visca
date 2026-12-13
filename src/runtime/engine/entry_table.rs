@@ -420,7 +420,7 @@ pub(super) struct EntryTable {
     entries: BTreeMap<RequestId, Entry>,
     // Only pending dual-family halt STOPs need an alternative. Use the same
     // admission bound as their entry and drop this wire at dispatch or retirement.
-    halt_zoom_alternatives: BTreeMap<RequestId, Arc<EncodedMessage>>,
+    halt_alternatives: BTreeMap<RequestId, Arc<EncodedMessage>>,
     ready: [VecDeque<RequestId>; 4],
     sequences: BTreeMap<u32, SmallVec<[CorrelationOwner; 2]>>,
     lower_sequences: BTreeMap<u16, SmallVec<[CorrelationOwner; 2]>>,
@@ -463,29 +463,25 @@ impl EntryTable {
         self.iter()
             .filter(|(_, entry)| entry.lifecycle.active().is_some())
     }
-    pub(super) fn offer_high_resolution_zoom_stop(
-        &mut self,
-        id: RequestId,
-        wire: Arc<EncodedMessage>,
-    ) {
+    pub(super) fn offer_alternate_stop(&mut self, id: RequestId, wire: Arc<EncodedMessage>) {
         debug_assert!(self
             .entries
             .get(&id)
             .is_some_and(|entry| entry.request.is_stop()));
-        self.halt_zoom_alternatives.insert(id, wire);
+        self.halt_alternatives.insert(id, wire);
     }
 
-    pub(super) fn halt_zoom_target(&self, id: RequestId) -> Option<TargetSlot> {
+    pub(super) fn halt_target(&self, id: RequestId) -> Option<(TargetSlot, crate::AffectedAxes)> {
         let entry = self.entries.get(&id)?;
-        (entry.request.context().dispatch_deadline.is_some()
-            && self.halt_zoom_alternatives.contains_key(&id))
-        .then_some(entry.request.context().target)
+        let context = entry.request.context();
+        (context.dispatch_deadline.is_some() && self.halt_alternatives.contains_key(&id))
+            .then_some((context.target, context.motion?.axes))
     }
 
-    pub(super) fn select_halt_zoom_stop(&mut self, id: RequestId, high_resolution: bool) {
+    pub(super) fn select_halt_stop(&mut self, id: RequestId, use_alternate: bool) {
         // Consume the choice before staging the first write. A retry must
         // replay the same bytes under its original Sony sequence.
-        let alternate = self.halt_zoom_alternatives.remove(&id);
+        let alternate = self.halt_alternatives.remove(&id);
         if let (
             Some(alternate),
             Some(Entry {
@@ -493,7 +489,7 @@ impl EntryTable {
                 ..
             }),
         ) = (
-            alternate.filter(|_| high_resolution),
+            alternate.filter(|_| use_alternate),
             self.entries.get_mut(&id),
         ) {
             *wire = alternate;
@@ -783,7 +779,7 @@ impl EntryTable {
     pub(super) fn remove(&mut self, id: &RequestId) -> Option<Entry> {
         let entry = self.entries.remove(id)?;
         self.retain_unresolved_sony_write(&entry);
-        self.halt_zoom_alternatives.remove(id);
+        self.halt_alternatives.remove(id);
         self.remove_indexes(*id, &IndexFacts::of(&entry));
         Some(entry)
     }

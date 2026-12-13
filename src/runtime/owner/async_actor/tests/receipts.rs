@@ -134,6 +134,132 @@ async fn timed_out_operation_before_admission_never_writes() {
     actor_task.await.unwrap();
 }
 
+/// Expiry belongs to the owner even when every caller and supervisor
+/// disappears after admission. No new boundary is needed to wake it.
+#[cfg(feature = "mcp")]
+#[tokio::test(start_paused = true)]
+async fn drive_deadline_issues_stop_with_no_observers() {
+    let (handle, actor) =
+        AsyncOwnerActor::new(policy(1), TokioRuntime::from_current().unwrap()).unwrap();
+    let profile = crate::ProfileSpec::from_compile_time::<crate::profiles::PtzOpticsG2>().unwrap();
+    let target = crate::TargetRegistration::from_profile(TargetSlot::CAMERA_1, profile);
+    let halt = crate::prepared::prepare_drive_halt(
+        &target,
+        handle.validated_tuning(),
+        crate::command::semantics::StopCommand::ZoomStop,
+    )
+    .unwrap();
+    let prepared = crate::prepared::test_support::prepare_operation::<completion::AppliedOnly, _>(
+        &crate::command::zoom::Tele,
+        &target,
+        crate::OperationalTuning::new(),
+        crate::prepared::ClassSelection::Request,
+    )
+    .unwrap();
+    let harness = harness();
+    let actor_task = tokio::spawn(actor.run(harness.driver));
+    let duration = Duration::from_millis(500);
+    let deadline = handle.deadline_after(duration).unwrap();
+    let (claim, admission) = handle.begin_drive(prepared, halt, deadline).unwrap();
+    let (watch, drive) = admission.wait().await.unwrap();
+    claim.complete();
+    drop(watch);
+    harness.started.recv_async().await.unwrap();
+    harness
+        .gates
+        .send_async(Ok(TransmissionMeta::Known))
+        .await
+        .unwrap();
+    harness
+        .frames
+        .send_async(batch(vec![
+            ack(ViscaSocket::S1),
+            completion(ViscaSocket::S1),
+        ]))
+        .await
+        .unwrap();
+    drive.wait().await.unwrap();
+    tokio::time::advance(duration).await;
+    tokio::time::timeout(Duration::from_millis(100), harness.started.recv_async())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        harness.writes.lock().unwrap()[1].1,
+        [0x81, 1, 4, 7, 0, 0xff]
+    );
+    harness
+        .gates
+        .send_async(Ok(TransmissionMeta::Known))
+        .await
+        .unwrap();
+    harness
+        .frames
+        .send_async(batch(vec![
+            ack(ViscaSocket::S1),
+            completion(ViscaSocket::S1),
+        ]))
+        .await
+        .unwrap();
+    handle.shutdown().unwrap();
+    actor_task.await.unwrap();
+}
+
+/// An MCP request can leave while its independent drive supervisor still
+/// owns the reply channel. A live receiver alone cannot authorize motion.
+#[cfg(feature = "mcp")]
+#[tokio::test(start_paused = true)]
+async fn withdrawn_or_expired_drive_never_writes_even_with_a_live_cleanup_task() {
+    for withdraw in [true, false] {
+        let (handle, actor) =
+            AsyncOwnerActor::new(policy(1), TokioRuntime::from_current().unwrap()).unwrap();
+        let profile =
+            crate::ProfileSpec::from_compile_time::<crate::profiles::PtzOpticsG2>().unwrap();
+        let target = crate::TargetRegistration::from_profile(TargetSlot::CAMERA_1, profile);
+        let halt = crate::prepared::prepare_drive_halt(
+            &target,
+            handle.validated_tuning(),
+            crate::command::semantics::StopCommand::ZoomStop,
+        )
+        .unwrap();
+        let prepared =
+            crate::prepared::test_support::prepare_operation::<completion::AppliedOnly, _>(
+                &crate::command::zoom::Tele,
+                &target,
+                crate::OperationalTuning::new(),
+                crate::prepared::ClassSelection::Request,
+            )
+            .unwrap();
+        let duration = Duration::from_millis(50);
+        let deadline = handle.deadline_after(duration).unwrap();
+        let (claim, admission) = handle.begin_drive(prepared, halt, deadline).unwrap();
+        assert_eq!(handle.core.admissions.len(), 1);
+        let mut claim = Some(claim);
+        if withdraw {
+            drop(claim.take());
+        } else {
+            tokio::time::advance(duration).await;
+        }
+
+        let harness = harness();
+        let writes = Arc::clone(&harness.writes);
+        let actor_task = tokio::spawn(actor.run(harness.driver));
+        assert!(admission.wait().await.is_err());
+        drop(claim);
+        let metrics = handle.metrics().await.unwrap();
+        assert_eq!(metrics.admitted, 0);
+        assert_eq!(metrics.admission_rejected, 1);
+        assert_eq!(metrics.writes, 0);
+        assert_eq!(
+            handle.core.permits.available(),
+            handle.core.permits.capacity()
+        );
+        assert!(writes.lock().unwrap().is_empty());
+        handle.shutdown().unwrap();
+        actor_task.await.unwrap();
+    }
+}
+
 /// Channel disconnect is observed after queued messages. Abandoning the
 /// session must not drain those messages as fresh hardware commands (#964).
 #[cfg(feature = "runtime-tokio")]
@@ -1139,7 +1265,6 @@ async fn terminal_handle_work_and_metrics_are_stable<R: Executor>(runtime: R) {
         let halt = crate::prepared::PreparedHalt {
             target: TargetSlot::CAMERA_1,
             axes: None,
-            zoom_high_resolution: None,
             requests: [None, None, None],
             budget: Duration::from_secs(1),
         };

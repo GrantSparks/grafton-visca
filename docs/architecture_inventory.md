@@ -129,8 +129,12 @@ documented serial feature combinations remain build-matrix requirements.
 
 The ecosystem features are `blocking`, `async`, `runtime-tokio`, `runtime-smol`,
 `transport-serial`, `transport-serial-tokio`, `serde`, `schemars`, `ts-rs`,
-and `test-utils`. Serialization, JSON Schema, and TypeScript exports
-remain supported for the documented public value/configuration types. A persisted
+`test-utils`, `mcp` and `mcp-http`. The [MCP adapter](mcp.md) uses the same
+noun table, profile gates, checked requests and async owner as native
+camera views. The `mcp` feature enables Tokio and JSON Schema. The `mcp-http`
+feature also enables the loopback Streamable HTTP server. Serialization,
+JSON Schema, and TypeScript exports remain supported for the documented
+public value/configuration types. A persisted
 current `ProfileSpec` must carry every fact key, including `Option` keys:
 explicit `null` means absent, while a missing key requires regeneration (#855).
 Internal

@@ -148,6 +148,26 @@ assert_cargo_args base --no-default-features --features runtime-tokio
 assert_cargo_build_dirs "${modern_base}" async
 git show "${modern_base}:Cargo.toml" >Cargo.toml
 
+# Compare both MCP surfaces against a pre-MCP base and a base with stdio.
+echo 'schemars = []' >>Cargo.toml
+git add Cargo.toml
+git commit -qm 'test: establish schema support'
+schema_base="$(git rev-parse HEAD)"
+echo 'mcp = ["runtime-tokio", "schemars"]' >>Cargo.toml
+git add Cargo.toml
+git commit -qm 'test: establish stdio support'
+stdio_base="$(git rev-parse HEAD)"
+echo 'mcp-http = ["mcp"]' >>Cargo.toml
+for surface in mcp mcp-http; do
+    bash "${checker}" "${schema_base}" "${surface}"
+    assert_cargo_args head --no-default-features --features "${surface}"
+    assert_cargo_args base --no-default-features --features runtime-tokio,schemars
+    assert_cargo_build_dirs "${schema_base}" "${surface}"
+    bash "${checker}" "${stdio_base}" "${surface}"
+    assert_cargo_args head --no-default-features --features "${surface}"
+    assert_cargo_args base --no-default-features --features mcp
+done
+
 # A malformed source manifest must fail rather than silently dropping the
 # legacy feature. No cargo invocation may run after that parse failure.
 printf '[features\n' >Cargo.toml

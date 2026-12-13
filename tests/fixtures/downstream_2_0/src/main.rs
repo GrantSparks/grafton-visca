@@ -1,4 +1,3 @@
-use grafton_visca::wire::WireValue;
 use std::{future::Future, marker::PhantomData};
 
 use grafton_visca::{
@@ -87,6 +86,38 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use grafton_visca::wire::WireValue;
+
+    #[tokio::test]
+    async fn mount_an_offline_camera_without_opening_it() {
+        use grafton_visca::{
+            config::TransportOptions,
+            mcp::{Access, ViscaServer},
+            types::IndividualCameraId,
+        };
+        use rmcp::{handler::server::router::Router, ServerHandler};
+
+        struct Host;
+        impl ServerHandler for Host {}
+
+        let config = SessionConfig::from_compile_time::<GenericVisca>()
+            .unwrap()
+            .with_transport(TransportOptions::tcp("192.0.2.10"));
+        let server = ViscaServer::builder()
+            .connection(config, [("lectern", IndividualCameraId::CAMERA_1)])
+            .build()
+            .unwrap();
+        let mounted = server.mount_router(Router::new(Host));
+        assert!(mounted.get_info().capabilities.tools.is_some());
+        assert!(mounted.get_info().capabilities.resources.is_some());
+        assert_eq!(
+            serde_json::to_value(Access::default()).unwrap(),
+            "read_only"
+        );
+        let _ = server.tool_router::<Host>();
+        let _ = server.prompt_router::<Host>();
+        server.shutdown().await.unwrap();
+    }
 
     #[test]
     fn sony_brc300_declares_the_base_image_surface() {

@@ -120,6 +120,8 @@ mod issue_944_connection_plans;
 mod issue_979_owner_read_timeout;
 mod issue_981_numeric_endpoints;
 mod macro_generator_contract;
+#[cfg(feature = "mcp")]
+mod mcp;
 mod no_hardcoded_terminator_test;
 mod pan_tilt_polarity;
 mod profile_builder_contract;

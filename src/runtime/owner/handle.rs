@@ -245,10 +245,11 @@ macro_rules! owner_handle_methods {
                     }
                 };
                 let (reply, receiver) = flume::bounded(1);
+                let claim = super::boundary::BoundaryClaim::from(validity.clone());
                 let mut boundary = super::boundary::CancellationBoundary::Halt(
                     super::halt::HaltBoundary {
                         prepared,
-                        claim: validity.clone().into(),
+                        claim,
                         reply,
                     },
                 );
@@ -273,6 +274,10 @@ macro_rules! owner_handle_methods {
                         self.boundary_reply(&receiver) $($await)* ??
                     }
                 };
+                Ok(self.observe_halt(receipt) $($await)*)
+            }
+
+            $($async)* fn observe_halt(&self, receipt: super::halt::HaltReceipt) -> crate::HaltReport {
                 let mut outcomes = [
                     crate::HaltOutcome::Unsupported,
                     crate::HaltOutcome::Unsupported,
@@ -290,7 +295,7 @@ macro_rules! owner_handle_methods {
                         *outcome = super::halt::outcome(applied);
                     }
                 }
-                Ok(super::halt::report(outcomes))
+                super::halt::report(outcomes)
             }
 
             /// Deliver one cancellation request to the owner and return its
