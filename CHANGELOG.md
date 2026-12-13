@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A rejected replacement keeps the original deadline. A confirmed later
   move on the same camera and axis retires it, including moves submitted
   by the embedding host (#1158).
+- `ViscaCameraSimulator` now answers the remaining G2 inquiries used in
+  rehearsal, including anti-flicker, menu visibility, flip, gamma,
+  sharpness, white-balance sensitivity and channel gain and tuning (#1158).
 
 ### Fixed
 

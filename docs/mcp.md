@@ -72,12 +72,17 @@ If asked to stop lectern, use the separate urgent tool.
 {"name":"visca_stop_all","arguments":{"camera":"lectern"}}
 ```
 
-The [simulator](../src/testing/camera_simulator.rs) models standard VISCA
-replies and selected state changes, including direct zoom. Continuous drives,
-relative moves and preset recall leave simulated positions unchanged. It does
-not model physical motion, scene-driven autofocus or auto exposure, the Sony
-BRC-300 5+4 position codec or the FR7 5+5 codec. A simulator run establishes
-protocol behavior only.
+The [simulator](../src/testing/camera_simulator.rs) answers the G2 profile's
+inquiries and models selected state changes, including direct zoom. Red
+and blue gain share registers with the corresponding tuning controls.
+Tuning is the gain code minus ten for codes 0 through 20. A larger gain
+code is outside the tuning domain. Read gain directly in that case.
+
+Continuous drives, relative moves and preset recall leave simulated
+positions unchanged. The simulator does not model physical motion,
+scene-driven autofocus or auto exposure, the Sony BRC-300 5+4 position
+codec or the FR7 5+5 codec. A simulator run establishes protocol behavior
+only.
 
 ### Launch from a stdio client
 

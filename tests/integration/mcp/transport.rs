@@ -141,6 +141,56 @@ async fn reject_ambiguous_or_exposed_configuration() {
 }
 
 #[cfg(feature = "test-utils")]
+#[tokio::test(start_paused = true)]
+async fn rehearsal_answers_every_advertised_inquiry_and_reads_back_camera_settings() {
+    let session = Session::open(
+        grafton_visca::testing::ViscaCameraSimulator::default(),
+        &SessionConfig::from_compile_time::<PtzOpticsG2>().unwrap(),
+        TokioExecutor::from_current().unwrap(),
+    )
+    .await
+    .unwrap();
+    let server = server(&session);
+    let client = connect(server.clone(), Operator::default(), false).await;
+    let index = call(&client, "visca_capabilities", json!({})).await;
+    for group in index["groups"].as_object().unwrap().keys() {
+        let details = call(&client, "visca_capabilities", json!({"group":group})).await;
+        for property in details["properties"].as_object().unwrap().values() {
+            if property["source"] == "inquiry" {
+                let reading = follow(&client, &property["example"]).await;
+                assert_eq!(reading["status"], "fresh");
+                assert_eq!(reading["unit"], property["unit"]);
+                assert!(
+                    jsonschema::is_valid(&property["schema"], &reading["value"]),
+                    "{reading}"
+                );
+            }
+        }
+    }
+    for (group, key, value) in [
+        ("exposure", "anti_flicker", json!("hz60")),
+        ("image", "flip", json!(true)),
+        ("image", "gamma", json!(4)),
+        ("image", "sharpness_mode", json!("manual")),
+        ("image", "sharpness", json!(12)),
+        ("white_balance", "sensitivity", json!("low")),
+        ("white_balance", "red_gain", json!(238)),
+        ("white_balance", "red_tuning", json!(10)),
+        ("white_balance", "blue_gain", json!(65)),
+        ("white_balance", "blue_tuning", json!(-5)),
+    ] {
+        let action = format!("set_{key}");
+        let tool = index["groups"][group]["actions"][&action].as_str().unwrap();
+        let written = call(&client, tool, json!({"action":action,(key):value})).await;
+        let reading = follow(&client, &written["next_call"]).await;
+        assert_eq!(reading["property"], key);
+        assert_eq!(reading["value"], value, "{group}.{key}");
+    }
+    server.shutdown().await.unwrap();
+    session.close().await.unwrap();
+}
+
+#[cfg(feature = "test-utils")]
 fn simulation() -> Command {
     let mut cmd = command();
     cmd.env("VISCA_CAMERA_ADDR", "invalid live default").args([
