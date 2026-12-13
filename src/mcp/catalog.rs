@@ -21,7 +21,10 @@ use crate::{
     types, AffectedAxes, Error, ProfileSpec, Result, TargetRegistration,
 };
 
-use super::{schema, Object};
+use super::{
+    intent::{intent, Intent, Selector, ToolId},
+    schema, Object,
+};
 
 type ReadFuture = Pin<Box<dyn Future<Output = Result<Value>> + Send>>;
 pub(super) type Inquiry = Box<dyn FnOnce(AsyncOwnerHandle) -> ReadFuture + Send>;
@@ -141,9 +144,10 @@ pub(super) struct Argument {
 }
 
 pub(super) struct Row {
-    pub noun: &'static str,
+    pub group: Group,
     pub method: &'static str,
     pub kind: Kind,
+    pub intent: Intent,
     docs: &'static str,
     gate: RowGate,
     commands: &'static [BuiltinCommand],
@@ -223,8 +227,8 @@ impl Row {
             })
             .collect();
         if self.method == "set_limit" {
-            let mut shape = schema::object(&fields, &["corner".to_owned(), "position".to_owned()]);
-            shape["description"] = json!(schema::unit(self.noun, "limit"));
+            let shape = schema::object(&fields, &["corner".to_owned(), "position".to_owned()]);
+            let shape = schema::describe(self.group.name(), "limit", shape);
             Object::from_iter([("limit".to_owned(), shape)])
         } else {
             fields
@@ -234,17 +238,15 @@ impl Row {
     /// Use the checked decoder's domain. A profile may restrict writes
     /// more narrowly, even for the same named property.
     pub fn response(&self) -> Option<Value> {
-        self.response.map(|shape| match (self.noun, self.method) {
-            ("presets", "separate_duration") => schema::preset_duration(),
-            _ => shape(),
-        })
+        self.response
+            .map(|shape| match (self.group.name(), self.method) {
+                ("presets", "separate_duration") => schema::preset_duration(),
+                _ => shape(),
+            })
     }
 
     pub fn setting(&self) -> Option<&'static str> {
-        match (self.noun, self.method) {
-            ("pan_tilt", "absolute") => Some("position"),
-            _ => self.method.strip_prefix("set_"),
-        }
+        self.intent.name.strip_prefix("set_")
     }
 
     pub fn has_parameters(&self) -> bool {
@@ -317,12 +319,23 @@ macro_rules! catalog {
             )*
         )*
     ) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(super) enum Group { $($noun,)* }
+        impl Group {
+            pub const fn name(self) -> &'static str {
+                match self { $(Self::$noun => stringify!($getter),)* }
+            }
+            pub fn title(name: &str) -> Option<&'static str> {
+                match name { $(stringify!($getter) => Some($title),)* _ => None }
+            }
+        }
         pub(super) static ROWS: &[Row] = &[
             $($(
                 Row {
-                    noun: stringify!($getter),
+                    group: Group::$noun,
                     method: stringify!($method),
                     kind: catalog!(@kind $kind),
+                    intent: intent!($kind, $noun, $method),
                     docs: concat!($($row_doc, "\n",)*),
                     gate: crate::command::surface::noun_row_gate!([$($gate $(, $extra)*)?], $base),
                     commands: catalog!(@ledger $kind, $ret),

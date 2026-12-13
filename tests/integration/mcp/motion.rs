@@ -1,15 +1,16 @@
 use super::*;
 use fake_camera::{FOCUS_STOP, ZOOM_STOP, ZOOM_TELE};
 
-const MOVE: &str = "visca_zoom";
+const MOVE: &str = "visca_set_zoom";
+const DRIVE: &str = "visca_drive_zoom";
 const PT_STOP: &[u8] = &[0x81, 1, 6, 1, 0x0c, 0x0a, 3, 3, 0xff];
 
 fn set(wait: &str) -> Value {
-    json!({"action":"set_position","position":4096,"wait":wait})
+    json!({"position":4096,"wait":wait})
 }
 
 fn drive(ms: u64) -> Value {
-    json!({"action":"tele","duration_ms":ms})
+    json!({"direction":"in","duration_ms":ms})
 }
 
 async fn sent(fake: &FakeCamera, count: usize) {
@@ -29,7 +30,7 @@ async fn observation_timeout_keeps_the_original_move_while_ack_and_application_a
     let other = connect(server.clone(), Operator::default(), false).await;
     let mut progress = client.service().progress.subscribe();
     let mut args = set("settled");
-    args["timeout_ms"] = json!(250);
+    args["timeout_ms"] = json!(250.0);
     let pending = error(&client, MOVE, args).await;
     assert_eq!(pending["status"], "observation_timeout");
     assert_eq!(pending["error"]["stage"], "observation", "{pending}");
@@ -40,10 +41,22 @@ async fn observation_timeout_keeps_the_original_move_while_ack_and_application_a
     assert_eq!(pending["applied"], false);
     assert_eq!(progress.try_recv().unwrap(), 1.0);
     assert_eq!(progress.try_recv().unwrap(), 2.0);
-    let resume = json!({"operation":pending["operation"],"wait":"settled"});
+    assert_eq!(pending["requested"], json!({"position":4096}));
+    assert_eq!(pending["unit"], "position_code");
+    assert!(pending["expires_in_ms"].as_u64().unwrap() > 0);
+    let resume = json!({"camera":"lectern","operation":pending["operation"],"wait":"settled"});
+    assert_eq!(
+        pending["next_call"],
+        json!({"name":"visca_wait","arguments":resume})
+    );
     error(&other, "visca_wait", resume.clone()).await;
     fake.push([0x90, 0x51, 0xff]);
-    let confirmed = call(&client, "visca_wait", resume.clone()).await;
+    let confirmed = follow(&client, &pending["next_call"]).await;
+    assert_eq!(confirmed["requested"], pending["requested"]);
+    assert_eq!(
+        confirmed["next_call"],
+        json!({"name":"visca_read","arguments":read("lectern")})
+    );
     assert_eq!(confirmed["status"], "settled");
     assert_eq!(confirmed["settlement"]["evidence"], "profile_completion");
     assert_eq!(confirmed["operation"], pending["operation"]);
@@ -73,7 +86,8 @@ async fn resumed_wait_can_observe_a_late_ack_without_replaying_the_move() {
     assert_eq!(observed["ack_observed"], true);
     assert_eq!(observed["applied"], false);
     fake.push([0x90, 0x51, 0xff]);
-    let result = call(&client, "visca_wait", args).await;
+    assert_eq!(observed["next_call"], pending["next_call"]);
+    let result = follow(&client, &observed["next_call"]).await;
     assert_eq!(result["ack_observed"], true);
     assert_eq!(result["applied"], true);
     assert_eq!(fake.writes(), [SET_ZOOM]);
@@ -105,7 +119,7 @@ async fn newer_motion_supersedes_unfinished_polled_settlement_and_an_older_drive
     let (session, server) = polling_camera(&fake).await;
     let client = connect(server.clone(), Operator::default(), true).await;
     let first = call(&client, MOVE, set("applied")).await;
-    let mut old = Box::pin(error(&client, MOVE, drive(1000)));
+    let mut old = Box::pin(error(&client, DRIVE, drive(1000)));
     tokio::select! {
         _=sent(&fake,2)=>{},
         _=&mut old=>panic!("timed drive ended before expiry"),
@@ -141,7 +155,7 @@ async fn expiry_abandonment_and_shutdown_stop_the_drive_without_touching_other_a
         let session = session(&fake).await;
         let server = server(&session);
         let client = connect(server.clone(), Operator::default(), true).await;
-        let mut action = Box::pin(client.call_tool(request(MOVE, drive(3000))));
+        let mut action = Box::pin(client.call_tool(request(DRIVE, drive(3000))));
         tokio::select! {
             _=sent(&fake,1)=>{},
             _=&mut action=>panic!("drive ended early"),
@@ -191,7 +205,7 @@ async fn lost_drive_reply_still_gets_stop_and_a_partial_stop_is_never_reported_a
     let camera = session(&fake).await;
     let service = server(&camera);
     let client = connect(service.clone(), Operator::default(), false).await;
-    let reply = error(&client, MOVE, drive(500)).await;
+    let reply = error(&client, DRIVE, drive(500)).await;
     assert_eq!(reply["status"], "unconfirmed");
     assert_eq!(reply["applied"], false);
     assert_eq!(reply["halt_report"]["zoom"]["status"], "applied");
@@ -327,7 +341,7 @@ async fn polled_settlement_and_motion_are_stability_evidence_only() {
     let actual = call(
         &client,
         "visca_read",
-        json!({"noun":"zoom","property":"position"}),
+        json!({"group":"zoom","property":"position"}),
     )
     .await;
     assert_eq!(actual["value"], 8192, "the camera can be stable elsewhere");
@@ -363,15 +377,11 @@ async fn sony_drives_use_the_matching_high_resolution_stop_and_button_release() 
     let client = connect(server.clone(), Operator::default(), true).await;
     for (tool, axis, action) in [
         (
-            "visca_zoom",
+            "visca_drive_zoom_high_resolution",
             "zoom",
-            json!({"action":"tele_high_resolution","speed":32766,"duration_ms":500}),
+            json!({"direction":"in","speed":32766,"duration_ms":500}),
         ),
-        (
-            "visca_focus",
-            "focus",
-            json!({"action":"push_auto_focus_press","duration_ms":500}),
-        ),
+        ("visca_hold_auto_focus", "focus", json!({"duration_ms":500})),
     ] {
         let reply = call(&client, tool, action).await;
         assert_eq!(reply["stop_reason"], "expired");
@@ -390,8 +400,8 @@ async fn sony_drives_use_the_matching_high_resolution_stop_and_button_release() 
     // own last drive family across an unrelated focus operation.
     let mut held = Box::pin(error(
         &client,
-        "visca_focus",
-        json!({"action":"push_auto_focus_press","duration_ms":5000}),
+        "visca_hold_auto_focus",
+        json!({"duration_ms":5000}),
     ));
     tokio::select! {
         _ = sent(&fake,1) => {},
@@ -411,8 +421,8 @@ async fn sony_drives_use_the_matching_high_resolution_stop_and_button_release() 
 
     let reply = call(
         &client,
-        "visca_focus",
-        json!({"action":"far","duration_ms":500}),
+        "visca_drive_focus",
+        json!({"direction":"far","duration_ms":500}),
     )
     .await;
     assert_eq!(reply["halt_report"]["focus"]["status"], "applied");
@@ -436,7 +446,7 @@ async fn rejected_replacement_preserves_the_timed_zoom_stop() {
     let session = session(&fake).await;
     let server = server(&session);
     let client = connect(server.clone(), Operator::default(), true).await;
-    let mut drive_call = Box::pin(result(&client, MOVE, drive(1000)));
+    let mut drive_call = Box::pin(result(&client, DRIVE, drive(1000)));
     tokio::select! {
         _ = sent(&fake, 1) => {},
         _ = &mut drive_call => panic!("drive returned before expiry"),
@@ -480,7 +490,7 @@ async fn rejected_or_cancelled_host_move_keeps_the_original_stop_deadline() {
         .unwrap();
         let server = server(&session);
         let client = connect(server.clone(), Operator::default(), true).await;
-        let mut first = Box::pin(call(&client, MOVE, drive(1500)));
+        let mut first = Box::pin(call(&client, DRIVE, drive(1500)));
         tokio::select! {
             _ = sent(&fake, 1) => {},
             _ = &mut first => panic!("drive ended before the host move"),
@@ -531,7 +541,7 @@ async fn ack_alone_does_not_take_over_a_drive_at_expiry() {
     let camera = session(&fake).await;
     let service = server(&camera);
     let client = connect(service.clone(), Operator::default(), false).await;
-    let mut drive_call = Box::pin(call(&client, MOVE, drive(500)));
+    let mut drive_call = Box::pin(call(&client, DRIVE, drive(500)));
     tokio::select! {
         _ = sent(&fake, 1) => {},
         _ = &mut drive_call => panic!("drive ended before the second move"),
@@ -561,14 +571,14 @@ async fn a_second_timed_drive_takes_over_only_after_application() {
         let service = server(&camera);
         let client = connect(service.clone(), Operator::default(), false).await;
         let other = connect(service.clone(), Operator::default(), true).await;
-        let mut first = Box::pin(result(&client, MOVE, drive(1000)));
+        let mut first = Box::pin(result(&client, DRIVE, drive(1000)));
         tokio::select! {
             _ = sent(&fake, 1) => {},
             _ = &mut first => panic!("drive ended before the second drive"),
         }
         let start = tokio::time::Instant::now();
         tokio::time::sleep(Duration::from_millis(100)).await;
-        let second = result(&other, MOVE, json!({"action":"wide","duration_ms":2000}))
+        let second = result(&other, DRIVE, json!({"direction":"out","duration_ms":2000}))
             .await
             .structured_content
             .unwrap();
@@ -611,12 +621,12 @@ async fn queued_drive_cannot_start_after_expiry_or_interrupt_an_earlier_drive() 
     .unwrap();
     let service = server(&camera);
     let client = connect(service.clone(), Operator::default(), true).await;
-    let mut first = Box::pin(call(&client, MOVE, drive(2000)));
+    let mut first = Box::pin(call(&client, DRIVE, drive(2000)));
     tokio::select! {
         _ = sent(&fake, 1) => {},
         _ = &mut first => panic!("drive ended early"),
     }
-    let second = error(&client, MOVE, drive(150)).await;
+    let second = error(&client, DRIVE, drive(150)).await;
     assert_eq!(second["stop_reason"], "not_started");
     assert_eq!(first.await["stop_reason"], "expired");
     tokio::time::advance(Duration::from_secs(3)).await;
@@ -639,7 +649,7 @@ async fn shutdown_reports_a_failed_drive_stop_even_when_the_client_disappears() 
     let camera = session(&fake).await;
     let service = server(&camera);
     let client = connect(service.clone(), Operator::default(), true).await;
-    let mut drive_call = Box::pin(client.call_tool(request(MOVE, drive(3000))));
+    let mut drive_call = Box::pin(client.call_tool(request(DRIVE, drive(3000))));
     tokio::select! {
         _ = sent(&fake, 1) => {},
         _ = &mut drive_call => panic!("drive ended early"),

@@ -1,6 +1,9 @@
 //! Wire shapes and profile-dependent value domains.
 
-use super::catalog::Row;
+use super::{
+    catalog::{Group, Row},
+    intent::ToolId,
+};
 use crate::{
     capabilities::{CapabilityDomain, CapabilityRange, PanTiltWireCodec, TypedSupportSurface},
     TargetRegistration,
@@ -17,6 +20,23 @@ pub(super) fn shape<T: JsonSchema>() -> Value {
     if let Some(object) = shape.as_object_mut() {
         for key in ["$schema", "title", "description"] {
             object.remove(key);
+        }
+    }
+    // Schemars represents documented enum variants as oneOf with a
+    // single const per branch. Present a native choice list to form UIs
+    // when the branches contain no other constraints.
+    if let Some(variants) = shape["oneOf"].as_array() {
+        if !variants.is_empty()
+            && variants.iter().all(|v| {
+                v["const"].is_string()
+                    && v.as_object().is_some_and(|o| {
+                        o.keys().all(|key| {
+                            matches!(key.as_str(), "const" | "type" | "description" | "title")
+                        })
+                    })
+            })
+        {
+            shape = choices(variants.iter().map(|v| &v["const"]).collect::<Vec<_>>());
         }
     }
     shape
@@ -58,15 +78,13 @@ fn degrees(bounds: std::ops::RangeInclusive<f32>, relative: bool) -> Value {
     } else {
         (min, max)
     };
-    json!({"type":"number","minimum":min,"maximum":max,"description":"degrees"})
+    json!({"type":"number","minimum":min,"maximum":max,"x-unit":"degrees"})
 }
 
 fn speed(exact: Value) -> Value {
-    json!({"oneOf":[
-        {"type":"object","properties":{"level": shape::<crate::types::SpeedLevel>()},
-            "required":["level"],"additionalProperties":false},
-        {"type":"object","properties":{"exact":exact},"required":["exact"],"additionalProperties":false}
-    ]})
+    json!({"type":"object","properties":{
+        "level":shape::<crate::types::SpeedLevel>(), "exact":exact
+    },"minProperties":1,"maxProperties":1,"additionalProperties":false})
 }
 
 fn pan_tilt_speed(caps: &crate::capabilities::PanTiltCaps, position: bool) -> Value {
@@ -94,8 +112,8 @@ pub(super) fn preset_duration() -> Value {
 /// The request constructor and owner remain authoritative at execution.
 pub(super) fn narrow(reg: &TargetRegistration, row: &Row, key: &str, mut shape: Value) -> Value {
     let c = reg.profile().capabilities();
-    match row.noun {
-        "zoom" => {
+    match row.group {
+        Group::Zoom => {
             if let Some(z) = &c.zoom {
                 let digital = z
                     .digital_max
@@ -103,12 +121,12 @@ pub(super) fn narrow(reg: &TargetRegistration, row: &Row, key: &str, mut shape: 
                 match key {
                     "position" => shape = integer(0, digital.unwrap_or(z.optical_max)),
                     "domain" if digital.is_none() => shape = choices(["optical"]),
-                    "speed" if row.method.ends_with("_variable") => shape = speed(range(z.speed)),
+                    "speed" if row.variable_drive() => shape = speed(range(z.speed)),
                     _ => {}
                 }
             }
         }
-        "pan_tilt" => {
+        Group::PanTilt => {
             if let Some(pt) = &c.pan_tilt {
                 match key {
                     "position" | "offset" => {
@@ -118,12 +136,12 @@ pub(super) fn narrow(reg: &TargetRegistration, row: &Row, key: &str, mut shape: 
                             shape["properties"]["tilt"] = degrees(tilt, key == "offset");
                         }
                     }
-                    "speed" => shape = pan_tilt_speed(pt, row.method != "drive"),
+                    "speed" => shape = pan_tilt_speed(pt, row.intent.tool != ToolId::DrivePanTilt),
                     _ => {}
                 }
             }
         }
-        "focus" => {
+        Group::Focus => {
             if let Some(f) = &c.focus {
                 match key {
                     "speed" => shape = speed(range(f.speed)),
@@ -134,7 +152,7 @@ pub(super) fn narrow(reg: &TargetRegistration, row: &Row, key: &str, mut shape: 
                 }
             }
         }
-        "presets" => {
+        Group::Presets => {
             if let Some(p) = &c.presets {
                 match key {
                     "preset" => shape = integer(0, p.highest),
@@ -148,7 +166,7 @@ pub(super) fn narrow(reg: &TargetRegistration, row: &Row, key: &str, mut shape: 
                 }
             }
         }
-        "exposure" => {
+        Group::Exposure => {
             if let Some(e) = &c.exposure {
                 shape = match key {
                     "mode" => Some(choices(&e.modes)),
@@ -162,7 +180,7 @@ pub(super) fn narrow(reg: &TargetRegistration, row: &Row, key: &str, mut shape: 
                 .unwrap_or(shape);
             }
         }
-        "white_balance" => {
+        Group::WhiteBalance => {
             if let Some(w) = &c.white_balance {
                 shape = match key {
                     "mode" => Some(choices(&w.modes)),
@@ -178,7 +196,7 @@ pub(super) fn narrow(reg: &TargetRegistration, row: &Row, key: &str, mut shape: 
                 .unwrap_or(shape);
             }
         }
-        "image" => {
+        Group::Image => {
             if let Some(i) = &c.image {
                 shape = match key {
                     "contrast" => i.contrast_range.map(range),
@@ -195,14 +213,49 @@ pub(super) fn narrow(reg: &TargetRegistration, row: &Row, key: &str, mut shape: 
                 .unwrap_or(shape);
             }
         }
-        "motion_sync" if key == "speed" => {
+        Group::MotionSync if key == "speed" => {
             if let Some(r) = c.pan_tilt.as_ref().and_then(|p| p.motion_sync_speed_range) {
                 shape = range(r);
             }
         }
         _ => {}
     }
-    shape["description"] = json!(unit(row.noun, key));
+    describe(row.group.name(), key, shape)
+}
+
+/// Keep the unit machine-readable and use descriptions for how to
+/// interpret the control. Unitless settings use their named enum or type.
+pub(super) fn describe(group: &str, key: &str, mut shape: Value) -> Value {
+    let unit = unit(group, key);
+    if unit != "camera_value" {
+        shape["x-unit"] = json!(unit);
+    }
+    let hint = match (group, key) {
+        ("zoom", "position") => "Zoom position code, starting at 0 for wide angle.",
+        ("zoom", "domain") => "Use the same zoom domain for setting and reading.",
+        ("zoom", "normalized") => "Fraction of the selected zoom range, from 0 to 1.",
+        ("focus", "position" | "near_limit") => "Lens focus position code.",
+        ("pan_tilt", "position" | "offset") => {
+            "Degrees. Positive pan moves right and positive tilt moves up."
+        }
+        ("pan_tilt", "limit") => "Set the chosen corner at this pan and tilt in degrees.",
+        (_, "speed") if shape["properties"]["level"].is_object() => {
+            "Choose either a speed level or the exact camera speed code."
+        }
+        (_, "duration_ms") => "Drive time in milliseconds before automatic STOP.",
+        (_, "timeout_ms") => {
+            "Observation budget in milliseconds. A timeout does not stop movement."
+        }
+        (_, "window_ms") => "Milliseconds between position samples.",
+        (_, "interval_ms") => "Milliseconds between movement checks.",
+        (_, "separate_duration") => "Preset travel time in milliseconds.",
+        (_, "preset") => "Preset slot number starting at zero.",
+        _ if unit == "kelvin" => "Color temperature in kelvin.",
+        _ if unit == "shutter_code" => "Camera shutter code.",
+        _ if unit == "speed_code" => "Camera speed code.",
+        _ => return shape,
+    };
+    shape["description"] = json!(hint);
     shape
 }
 
@@ -233,6 +286,11 @@ pub(super) fn sample(shape: &Value) -> Value {
         return sample(first);
     }
     match shape["type"].as_str() {
+        Some("object")
+            if shape["maxProperties"] == 1 && shape["properties"]["level"].is_object() =>
+        {
+            json!({"level":sample(&shape["properties"]["level"])})
+        }
         Some("object") => Value::Object(
             shape["properties"]
                 .as_object()
@@ -260,5 +318,24 @@ pub(super) fn null(value: &Value) -> bool {
         Value::Object(fields) => fields.values().any(null),
         Value::Array(values) => values.iter().any(null),
         _ => false,
+    }
+}
+
+// JSON Schema accepts 1.0 and 1e0 for integer fields. Serde integer
+// decoders and Value::as_u64 require an integer representation. Convert
+// exactly representable integral numbers, including nested speed codes.
+pub(super) fn normalize_integer(value: &mut Value) {
+    match value {
+        Value::Number(n) if n.is_f64() => {
+            if let Some(v) = n
+                .as_f64()
+                .filter(|v| v.fract() == 0. && v.abs() < 9_007_199_254_740_992.)
+            {
+                *value = json!(v as i64);
+            }
+        }
+        Value::Object(fields) => fields.values_mut().for_each(normalize_integer),
+        Value::Array(items) => items.iter_mut().for_each(normalize_integer),
+        _ => {}
     }
 }

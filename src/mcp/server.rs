@@ -8,6 +8,7 @@ use std::sync::Arc;
 use super::{
     catalog::invalid,
     discovery::Action,
+    intent::ToolId,
     resources::{self, SKILL_URI},
     result, Context, Object, Target, ViscaServer,
 };
@@ -47,15 +48,19 @@ impl ViscaServer {
     ) -> Rpc<CallToolResponse> {
         // Routing errors are protocol errors. Once routed, bad arguments,
         // unsupported controls and permission failures are tool results.
-        if !super::discovery::known_tool(&request.name) {
+        let Some(tool) = ToolId::from_name(&request.name) else {
             return Err(ErrorData::invalid_params(
                 "Unknown tool. Check tools/list.",
                 None,
             ));
-        }
-        let empty = Object::new();
-        let args = request.arguments.as_ref().unwrap_or(&empty);
-        let selection = if request.name == "visca_cameras" {
+        };
+        // Preserve the original representation for exact approval binding.
+        let mut arguments = request.arguments.clone().unwrap_or_default();
+        arguments
+            .values_mut()
+            .for_each(super::schema::normalize_integer);
+        let args = &arguments;
+        let selection = if tool == ToolId::Cameras {
             Ok(None)
         } else {
             camera(args)
@@ -71,11 +76,10 @@ impl ViscaServer {
                 }
                 return Ok(result::response(self.cameras(&ctx), links));
             };
-            let form = match target.form(access, &request.name, args) {
+            let form = match target.form(access, tool, args) {
                 Ok(form) => form,
                 Err(problem) => {
-                    let mut value =
-                        result::call_failure(selected, &request.name, args, &problem.error);
+                    let mut value = result::call_failure(selected, tool, args, &problem.error);
                     problem.explain(&mut value);
                     return Ok(result::response(value, links));
                 }
@@ -85,10 +89,12 @@ impl ViscaServer {
                 Action::Capabilities(_) => target.capabilities(
                     access,
                     self.fleet.policy.confirmation,
-                    args.get("noun").and_then(Value::as_str),
+                    args,
+                    self.fleet.targets.len() > 1,
                 ),
                 Action::Read(source) => target.read(source, args, false).await?,
                 Action::Write(row) => {
+                    let row = form.bind(row, args);
                     target.prepare(None, row, args, false)?;
                     let confirm = action.confirm(self.fleet.policy.confirmation);
                     if confirm && continuation.is_none() {
@@ -115,7 +121,7 @@ impl ViscaServer {
                         .write(&ctx, target, &live, row, args)
                         .await
                         .inspect_err(|e| target.failed(live.generation, e))?;
-                    result::command(target, row, reply)
+                    result::command(target, row, &super::guidance::requested(args), reply)
                 }
                 Action::Stop => {
                     let live = target.live().await?;
@@ -127,7 +133,11 @@ impl ViscaServer {
                         .stop_all()
                         .await
                         .inspect_err(|e| target.failed(live.generation, e))?;
-                    result::scoped(target, "motion", result::halt(report, false))
+                    let mut value = result::halt(report, false);
+                    if let Some(check) = target.check_motion(Some(crate::AffectedAxes::MOVEMENT)) {
+                        value["next_call"] = check;
+                    }
+                    result::scoped(target, "motion", value)
                 }
                 Action::Motion(observation) => {
                     result::scoped(target, "motion", target.motion(*observation, args).await?)
@@ -147,7 +157,7 @@ impl ViscaServer {
             reply = run => reply,
         };
         Ok(reply.unwrap_or_else(|error| {
-            let value = result::call_failure(selected, &request.name, args, &error);
+            let value = result::call_failure(selected, tool, args, &error);
             result::response(value, links)
         }))
     }
@@ -184,9 +194,7 @@ impl ServerHandler for ViscaServer {
         req: Option<PaginatedRequestParams>,
         ctx: Context,
     ) -> Rpc<ListToolsResult> {
-        first_page(req)?;
-        Ok(ListToolsResult::with_all_items(self.tools(Some(&ctx)))
-            .with_cache_scope(CacheScope::Private))
+        self.tool_page(&ctx, req.and_then(|r| r.cursor).as_deref())
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {

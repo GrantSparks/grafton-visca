@@ -3,19 +3,14 @@
 
 use super::{
     catalog::{invalid, Kind, Row},
+    intent::{Selector, ToolId},
     read::{Observation, Property, DEFAULT_TIMEOUT},
-    result,
     schema::{self, integer},
-    Access, Confirmation, Context, Object, Target, ViscaServer,
+    Access, Confirmation, Object, Target,
 };
 use crate::types::AffectedAxes;
-use rmcp::model::{Tool, ToolAnnotations};
 use serde_json::{json, Value};
-use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::BTreeSet, time::Duration};
 
 pub(super) const MAX_DRIVE_MS: u64 = 10_000;
 pub(super) const MAX_WAIT_MS: u64 = 60_000;
@@ -34,23 +29,6 @@ pub(super) fn axes(axes: Option<AffectedAxes>) -> Vec<&'static str> {
         .collect()
 }
 
-pub(super) fn known_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "visca_cameras"
-            | "visca_capabilities"
-            | "visca_read"
-            | "visca_stop_all"
-            | "visca_motion"
-            | "visca_wait"
-            | "visca_cancel"
-    ) || name.strip_prefix("visca_").is_some_and(|noun| {
-        super::catalog::ROWS
-            .iter()
-            .any(|row| row.kind != Kind::Read && row.noun == noun)
-    })
-}
-
 pub(super) enum Action {
     Capabilities(Access),
     Read(Property),
@@ -62,46 +40,57 @@ pub(super) enum Action {
 }
 
 impl Action {
-    fn tool(&self) -> &'static str {
+    pub fn tool(&self) -> ToolId {
         match self {
-            Self::Capabilities(_) => "capabilities",
-            Self::Read(_) => "read",
-            Self::Write(row) => row.noun,
-            Self::Motion(_) => "motion",
-            Self::Stop => "stop_all",
-            Self::Wait { .. } => "wait",
-            Self::Cancel => "cancel",
+            Self::Capabilities(_) => ToolId::Capabilities,
+            Self::Read(_) => ToolId::Read,
+            Self::Write(row) => row.intent.tool,
+            Self::Motion(_) => ToolId::Motion,
+            Self::Stop => ToolId::StopAll,
+            Self::Wait { .. } => ToolId::Wait,
+            Self::Cancel => ToolId::Cancel,
+        }
+    }
+
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Self::Write(row) => Some(row.intent.name),
+            Self::Motion(motion) => Some(motion.name()),
+            Self::Stop => Some("stop_all"),
+            Self::Wait { .. } => Some("wait"),
+            Self::Cancel => Some("cancel"),
+            _ => None,
         }
     }
 
     /// The discriminators used for dispatch are the ones clients see.
-    fn selectors(&self) -> impl Iterator<Item = (&'static str, &str)> {
+    pub fn selectors(&self) -> impl Iterator<Item = (&'static str, &str)> {
         let fields = match self {
             Self::Read(property) => {
                 let (noun, name) = property.names();
-                [Some(("noun", noun)), Some(("property", name))]
+                [Some(("group", noun)), Some(("property", name))]
             }
-            Self::Write(row) => [Some(("action", row.method)), None],
+            Self::Write(row) => [
+                match row.intent.selector {
+                    Selector::Direct => None,
+                    Selector::Action => Some(("action", row.intent.name)),
+                    Selector::Direction(direction) => Some(("direction", direction)),
+                },
+                None,
+            ],
             Self::Motion(observation) => [Some(("action", observation.name())), None],
             _ => [None, None],
         };
         fields.into_iter().flatten()
     }
 
-    pub fn noun(&self) -> Option<&str> {
+    pub fn group(&self) -> Option<&str> {
         match self {
             Self::Read(source) => Some(source.names().0),
-            Self::Write(row) => Some(row.noun),
-            Self::Motion(_) | Self::Stop => Some("motion"),
+            Self::Write(row) => Some(row.group.name()),
+            Self::Motion(_) | Self::Stop | Self::Wait { .. } | Self::Cancel => Some("motion"),
             _ => None,
         }
-    }
-
-    fn control(&self) -> bool {
-        matches!(
-            self,
-            Self::Write(_) | Self::Stop | Self::Wait { .. } | Self::Cancel
-        )
     }
 
     pub fn supports_settlement(&self) -> bool {
@@ -121,37 +110,49 @@ impl Action {
         }
         match confirmation {
             Confirmation::All => true,
-            Confirmation::Persistent => matches!(row.method, "store" | "clear" | "save_settings"),
+            Confirmation::Persistent => row.intent.tool.persistent(),
             Confirmation::None => false,
         }
     }
 }
 
 pub(super) struct Form {
-    pub tool: String,
+    pub tool: ToolId,
+    variable_speed: Option<&'static Row>,
     pub action: Action,
     pub fields: Object,
-    required: Vec<String>,
+    pub required: Vec<String>,
+    pub rules: Object,
     validator: std::sync::OnceLock<crate::Result<jsonschema::Validator>>,
 }
 
 impl Form {
-    fn new(action: Action) -> Self {
+    pub fn new(action: Action) -> Self {
         let fields = action
             .selectors()
             .map(|(k, v)| (k.to_owned(), json!({"type":"string","const":v})))
             .collect();
         Self {
-            tool: format!("visca_{}", action.tool()),
+            tool: action.tool(),
+            variable_speed: None,
             action,
             fields: Object::new(),
             required: Vec::new(),
+            rules: Object::new(),
             validator: Default::default(),
         }
         .parameters(fields)
     }
 
-    fn field(mut self, key: &str, shape: Value, required: bool) -> Self {
+    // A client chooses direction and optionally speed. A variable-speed
+    // command has a distinct native request and wire encoding.
+    pub fn bind(&self, row: &'static Row, args: &Object) -> &'static Row {
+        self.variable_speed
+            .filter(|_| args.contains_key("speed"))
+            .unwrap_or(row)
+    }
+
+    pub fn field(mut self, key: &str, shape: Value, required: bool) -> Self {
         self.fields.insert(key.to_owned(), shape);
         if required {
             self.required.push(key.to_owned());
@@ -173,21 +174,23 @@ impl Form {
     fn timing(self, key: &str, default: Duration) -> Self {
         let mut field = integer(1, MAX_WAIT_MS);
         field["default"] = json!(default.as_millis());
-        field["description"] = json!("milliseconds");
-        self.field(key, field, false)
+        self.field(key, schema::describe("motion", key, field), false)
     }
 
-    fn wait(self) -> Self {
+    fn wait(mut self) -> Self {
         let mut choices = vec!["applied"];
         if self.action.supports_settlement() {
             choices.push("settled");
         }
+        let mut hint = "Evidence to wait for on the original operation.";
         if matches!(self.action, Action::Write(_)) {
+            hint = "Choose admitted to return immediately with an operation reference. Omit timeout_ms in that case.";
             choices.push("admitted");
+            self.rules.insert("not".into(), json!({"required":["wait","timeout_ms"],"properties":{"wait":{"const":"admitted"}}}));
         }
         self.field(
             "wait",
-            json!({"type":"string","enum":choices,"default":"applied"}),
+            json!({"type":"string","enum":choices,"default":"applied","description":hint}),
             false,
         )
     }
@@ -198,7 +201,7 @@ impl Form {
         }
         access == Access::Control
             || (access == Access::ReadOnly
-                && !self.action.control()
+                && self.tool.read_only()
                 && !matches!(self.action, Action::Read(Property::Raw(_))))
     }
 
@@ -210,19 +213,6 @@ impl Form {
         }
     }
 
-    fn arguments(&self) -> Value {
-        let mut fields = self.fields.clone();
-        for (name, _) in self.action.selectors() {
-            fields.remove(name);
-        }
-        let required = self
-            .required
-            .iter()
-            .filter(|k| fields.contains_key(*k))
-            .collect::<Vec<_>>();
-        json!({"arguments":fields,"required":required})
-    }
-
     pub(super) fn example(&self) -> Object {
         self.required
             .iter()
@@ -232,7 +222,7 @@ impl Form {
                     "operation" => json!(uuid::Uuid::nil().to_string()),
                     "duration_ms" => json!(250),
                     "position"
-                        if self.tool == "visca_zoom"
+                        if self.tool == ToolId::SetZoom
                             && shape["maximum"].as_u64().is_some_and(|max| max >= 4096) =>
                     {
                         json!(4096)
@@ -244,30 +234,21 @@ impl Form {
             .collect()
     }
 
-    fn variant(&self, cameras: &[&str], multi: bool, shared_camera: bool) -> Value {
+    pub fn schema(&self, camera: Value, require_camera: bool) -> Value {
         let mut fields = self.fields.clone();
-        let mut required = self.required.clone();
-        let camera = if shared_camera {
-            // The root enum already restricts this branch to these cameras.
-            json!({})
-        } else {
-            json!({"type":"string","enum":cameras})
-        };
         fields.insert("camera".into(), camera);
-        if multi && !shared_camera {
+        let mut required = self.required.clone();
+        if require_camera {
             required.push("camera".to_owned());
         }
-        self.constraints(schema::object(&fields, &required))
-    }
-
-    fn constraints(&self, mut shape: Value) -> Value {
-        if matches!(self.action, Action::Write(_)) && self.fields.contains_key("wait") {
-            shape["not"] = json!({"required":["wait","timeout_ms"],"properties":{"wait":{"const":"admitted"}}});
+        let mut shape = schema::object(&fields, &required);
+        if let Some(object) = shape.as_object_mut() {
+            object.extend(self.rules.clone());
         }
         shape
     }
 
-    fn matches(&self, args: &Object) -> bool {
+    pub fn matches(&self, args: &Object) -> bool {
         self.action
             .selectors()
             .all(|(k, v)| args.get(k).and_then(Value::as_str) == Some(v))
@@ -279,9 +260,7 @@ impl Form {
         let validator = self
             .validator
             .get_or_init(|| {
-                let mut fields = self.fields.clone();
-                fields.insert("camera".into(), json!({"type":"string"}));
-                let schema = self.constraints(schema::object(&fields, &self.required));
+                let schema = self.schema(json!({"type":"string"}), false);
                 jsonschema::validator_for(&schema)
                     .map_err(|_| invalid("Invalid camera input schema"))
             })
@@ -308,7 +287,7 @@ impl Form {
             } else if let Some((min, max)) =
                 shape.and_then(|s| s.get("minimum").zip(s.get("maximum")))
             {
-                let unit = schema::unit(self.action.noun().unwrap_or_default(), key);
+                let unit = schema::unit(self.action.group().unwrap_or_default(), key);
                 format!("Choose {key} from {min} through {max} ({unit})")
             } else {
                 format!("Invalid {key}. Check the allowed values in visca_capabilities.")
@@ -324,7 +303,7 @@ impl Form {
             let mut details = json!({"field":field});
             if let Some(shape) = shape {
                 details["unit"] =
-                    json!(schema::unit(self.action.noun().unwrap_or_default(), field));
+                    json!(schema::unit(self.action.group().unwrap_or_default(), field));
                 details["expected"] = shape.clone();
             }
             details
@@ -365,7 +344,7 @@ impl InputError {
 impl Target {
     pub fn setter(&self, group: &str, property: &str) -> Option<&Form> {
         self.forms().iter().find(|form| {
-            matches!(form.action, Action::Write(row) if row.noun == group && row.setting() == Some(property))
+            matches!(form.action, Action::Write(row) if row.group.name() == group && row.setting() == Some(property))
         })
     }
 
@@ -373,7 +352,7 @@ impl Target {
         self.forms().iter().filter_map(Form::property)
     }
 
-    fn observable_axes(&self) -> Vec<&'static str> {
+    pub fn observable_axes(&self) -> Vec<&'static str> {
         let profile = self.registration.profile();
         if profile.capabilities().inquiries {
             axes(profile.position_inquiries())
@@ -392,8 +371,28 @@ impl Target {
                 continue;
             }
             let mut form = Form::new(Action::Write(row)).parameters(fields);
+            if matches!(row.intent.tool, ToolId::DriveZoom | ToolId::DriveFocus) {
+                let partner = self.rows.iter().copied().find(|other| {
+                    row.intent.tool == other.intent.tool
+                        && row.intent.selector == other.intent.selector
+                        && row.variable_drive() != other.variable_drive()
+                });
+                if let Some(partner) = partner {
+                    if row.variable_drive() {
+                        continue;
+                    }
+                    if let Some(speed) = partner.parameters(reg).remove("speed") {
+                        form.variable_speed = Some(partner);
+                        form = form.field("speed", speed, false);
+                    }
+                }
+            }
             if row.drive().is_some() {
-                form = form.field("duration_ms", integer(1, MAX_DRIVE_MS), true);
+                form = form.field(
+                    "duration_ms",
+                    schema::describe("motion", "duration_ms", integer(1, MAX_DRIVE_MS)),
+                    true,
+                );
             } else if row.tracked() {
                 form = form.wait().timing("timeout_ms", DEFAULT_TIMEOUT);
             }
@@ -439,7 +438,7 @@ impl Target {
             let targeted = forms.iter().any(|form| form.action.supports_settlement());
             let operation = |action| {
                 Form::new(action)
-                    .field("operation", json!({"type":"string","format":"uuid"}), true)
+                    .field("operation", json!({"type":"string","format":"uuid","description":"Operation reference returned by this camera."}), true)
                     .timing("timeout_ms", DEFAULT_TIMEOUT)
             };
             forms.push(operation(Action::Wait { targeted }).wait());
@@ -448,16 +447,7 @@ impl Target {
         // The optional discovery filter can name only groups the peer
         // can inspect, including any fixed host extensions.
         for level in [Access::ReadOnly, Access::Control] {
-            let groups = Self::groups(&forms, level);
-            let mut form = Form::new(Action::Capabilities(level));
-            if !groups.is_empty() {
-                form = form.field("noun", json!({
-                    "type":"string",
-                    "enum":groups,
-                    "description":"Limit the report to this group. Omit for the complete inventory."
-                }), false);
-            }
-            forms.push(form);
+            forms.push(Form::capabilities(&forms, level));
         }
         forms
     }
@@ -466,13 +456,13 @@ impl Target {
         forms
             .iter()
             .filter(|form| form.visible(access))
-            .filter_map(|form| form.action.noun())
+            .filter_map(|form| form.action.group())
             .collect()
     }
 
-    pub fn form(&self, access: Access, name: &str, args: &Object) -> Result<&Form, InputError> {
+    pub fn form(&self, access: Access, tool: ToolId, args: &Object) -> Result<&Form, InputError> {
         let form = self.forms().iter()
-            .find(|f| f.tool == name && f.visible(access) && f.matches(args))
+            .find(|f| f.tool == tool && f.visible(access) && f.matches(args))
             .ok_or_else(|| invalid("Unknown, unauthorized or unsupported action or property. Check visca_capabilities"))?;
         form.validate(args)?;
         Ok(form)
@@ -483,263 +473,5 @@ impl Target {
         json!({"camera":self.name,"profile":profile.capabilities().profile_id.map_or("custom", |id|id.as_str()),
             "model":profile.name(),"target":self.registration.target(),"status":self.status(),
             "access":access,"uri":self.uri("capabilities")})
-    }
-
-    pub fn capabilities(
-        &self,
-        access: Access,
-        confirmation: Confirmation,
-        group: Option<&str>,
-    ) -> Value {
-        let mut value = self.summary(access);
-        let reg = &self.registration;
-        let profile = reg.profile();
-        let mut nouns = json!({});
-        let stop_axes = profile
-            .stop_paths()
-            .rows()
-            .into_iter()
-            .flatten()
-            .filter(|_| access == Access::Control)
-            .map(|path| path.primary.axes())
-            .reduce(AffectedAxes::union);
-        let mut motion = json!({
-            "actions":{},
-            "observable_axes":self.observable_axes(),
-            "settlement_axes":axes(profile.settlement_axes()),
-            "stop_all":stop_axes.is_some(),
-            "stop_axes":axes(stop_axes),
-            "command_cancel":access == Access::Control && profile.supports_command_cancel(),
-        });
-        for form in self.forms().iter().filter(|f| f.visible(access)) {
-            if group.is_some()
-                && form.action.noun() != group
-                && !matches!(form.action, Action::Motion(_))
-            {
-                continue;
-            }
-            match &form.action {
-                Action::Read(source) => {
-                    let (noun, key) = source.names();
-                    let mut property = form.arguments();
-                    property["source"] = json!(source.label());
-                    property["unit"] = json!(schema::unit(noun, key));
-                    property["schema"] = source.shape(self);
-                    property["automatic"] = json!(source.automatic());
-                    nouns[noun]["properties"][key] = property;
-                }
-                Action::Write(row) => {
-                    let mut action = form.arguments();
-                    action["completion"] = json!(match row.kind {
-                        Kind::Targeted => "targeted",
-                        Kind::Applied => "applied_only",
-                        _ => "plain",
-                    });
-                    action["axes"] = json!(axes(row.axes(profile)));
-                    action["confirmation"] = json!(form.action.confirm(confirmation));
-                    action["description"] = json!(row.summary());
-                    nouns[row.noun]["actions"][row.method] = action;
-                }
-                Action::Motion(observation) => {
-                    motion["actions"][observation.name()] = form.arguments();
-                }
-                _ => {}
-            }
-        }
-        if let Some(groups) = nouns.as_object_mut() {
-            for (noun, group) in groups {
-                group["uri"] = json!(self.uri(noun));
-                for map in ["actions", "properties"] {
-                    if group.get(map).is_none() {
-                        group[map] = json!({});
-                    }
-                }
-            }
-        }
-        value["nouns"] = nouns;
-        value["facts"] = json!(profile.capabilities());
-        value["envelope"] = json!(profile.envelope());
-        value["mount"] = json!(reg.mount());
-        value["motion"] = motion;
-        value
-    }
-}
-
-pub(super) fn description(name: &str) -> String {
-    match name {
-        "visca_cameras" => "List configured cameras, access, profiles and connection status without contacting cameras.".into(),
-        "visca_capabilities" => "Inspect a camera's properties, actions, units, limits and motion evidence. Use noun for a focused report.".into(),
-        "visca_read" => "Read one property by fresh inquiry or return the owner's last applied write-only value. Check source and status.".into(),
-        "visca_stop_all" => "Urgently STOP the selected camera's supported axes. Check every outcome. Application alone does not prove rest.".into(),
-        "visca_motion" => "Sample motion or wait for stable positions. Stability over a window cannot prove arrival.".into(),
-        "visca_wait" => "Continue observing a prior operation without issuing another write. Only targeted moves support settled.".into(),
-        "visca_cancel" => "Request owner cancellation of a prior operation. Use visca_stop_all for continuous motion.".into(),
-        _ => format!("Control {} on one camera. Inspect visca_capabilities first. Drives require duration_ms and end with STOP. Verify the result with visca_read.",name.trim_start_matches("visca_")),
-    }
-}
-
-fn tool(name: String, forms: &[(&Form, &str)], multi: bool) -> Tool {
-    let read_only = matches!(
-        name.as_str(),
-        "visca_cameras" | "visca_capabilities" | "visca_read" | "visca_motion" | "visca_wait"
-    );
-    let annotations = ToolAnnotations::new()
-        .read_only(read_only)
-        .destructive(!read_only)
-        .idempotent(read_only)
-        .open_world(!matches!(
-            name.as_str(),
-            "visca_cameras" | "visca_capabilities"
-        ));
-    let input = if forms.is_empty() {
-        json!({"type":"object","properties":{},"additionalProperties":false,"examples":[{}]})
-    } else {
-        input_schema(forms, multi)
-    };
-    let output = result::output_schema(&name, forms);
-    Tool::new(
-        name.clone(),
-        description(&name),
-        input.as_object().cloned().unwrap_or_default(),
-    )
-    .with_annotations(annotations)
-    .with_raw_output_schema(Arc::new(output))
-}
-
-/// Actions differing only by name (for example, tele and wide) can share
-/// one schema branch. Group properties within a noun in the same way. Both
-/// the participating cameras and every other input constraint must agree.
-fn branches(forms: &[(&Form, Vec<&str>)], multi: bool, camera_count: usize) -> Vec<Value> {
-    let mut groups = Vec::new();
-    let mut seen = HashMap::new();
-    for (form, cameras) in forms {
-        let selector = form.action.selectors().last();
-        let fields = form
-            .fields
-            .iter()
-            .filter(|(key, _)| selector.is_none_or(|(name, _)| *key != name))
-            .collect::<Vec<_>>();
-        let index = *seen
-            .entry((cameras, &form.required, fields))
-            .or_insert(groups.len());
-        if index == groups.len() {
-            groups.push((form, cameras, Vec::new()));
-        }
-        if let Some((_, value)) = selector {
-            groups[index].2.push(value);
-        }
-    }
-    groups
-        .into_iter()
-        .map(|(form, names, choices)| {
-            let shared = forms.len() > 1 && names.len() == camera_count;
-            let mut variant = form.variant(names, multi, shared);
-            if choices.len() > 1 {
-                if let Some((key, _)) = form.action.selectors().last() {
-                    variant["properties"][key] = json!({"type":"string","enum":choices});
-                }
-            }
-            variant
-        })
-        .collect()
-}
-
-/// Collapse identical forms across a fleet. Preserve order for stable
-/// discovery and show the shared selectors to clients that render the
-/// top-level object before choosing a oneOf branch.
-fn input_schema(forms: &[(&Form, &str)], multi: bool) -> Value {
-    let mut unique = Vec::<(&Form, Vec<&str>)>::new();
-    let mut seen = HashMap::new();
-    let mut cameras = BTreeSet::new();
-    let mut selectors = BTreeMap::<&str, BTreeSet<&str>>::new();
-    for &(form, camera) in forms {
-        cameras.insert(camera);
-        let i = *seen
-            .entry((&form.fields, &form.required))
-            .or_insert(unique.len());
-        if i == unique.len() {
-            for (k, v) in form.action.selectors() {
-                selectors.entry(k).or_default().insert(v);
-            }
-            unique.push((form, vec![camera]));
-        } else {
-            unique[i].1.push(camera);
-        }
-    }
-    let mut examples = Vec::new();
-    for (form, names) in &unique {
-        let preferred = match &form.action {
-            Action::Read(p) => p.names() == ("zoom", "position"),
-            Action::Write(row) => (row.noun, row.method) == ("zoom", "set_position"),
-            _ => false,
-        };
-        if examples.is_empty() || preferred {
-            let mut example = form.example();
-            example.insert("camera".into(), json!(names[0]));
-            if preferred {
-                examples.clear();
-            }
-            examples.push(example);
-        }
-    }
-    let mut schema = if let [(form, names)] = unique.as_slice() {
-        form.variant(names, multi, false)
-    } else {
-        let variants = branches(&unique, multi, cameras.len());
-        let mut properties = json!({"camera":{"type":"string","enum":cameras}});
-        let mut required = Vec::new();
-        if multi {
-            required.push("camera");
-        }
-        for (key, choices) in selectors {
-            properties[key] = json!({"type":"string","enum":choices});
-            required.push(key);
-        }
-        json!({"type":"object","properties":properties,"required":required,"oneOf":variants})
-    };
-    schema["examples"] = json!(examples);
-    schema
-}
-
-impl ViscaServer {
-    pub(super) fn tools(&self, ctx: Option<&Context>) -> Vec<Tool> {
-        // Tool schemas are Arc-backed. Reuse them across peers only when
-        // the access policy cannot change with the request.
-        if self.fleet.policy.authorize.is_none() {
-            return self
-                .fleet
-                .static_tools
-                .get_or_init(|| self.discover_tools(None))
-                .clone();
-        }
-        self.discover_tools(ctx)
-    }
-
-    fn discover_tools(&self, ctx: Option<&Context>) -> Vec<Tool> {
-        let multi = self.fleet.targets.len() > 1;
-        let mut tools = vec![tool("visca_cameras".into(), &[], multi)];
-        let mut groups = BTreeMap::<&str, Vec<(&Form, &str)>>::new();
-        for target in self.fleet.targets.values() {
-            let access = self.route_access(ctx, target);
-            for form in target.forms().iter().filter(|f| f.visible(access)) {
-                groups
-                    .entry(&form.tool)
-                    .or_default()
-                    .push((form, &target.name));
-            }
-        }
-        for (name, forms) in groups {
-            tools.push(tool(name.to_owned(), &forms, multi));
-        }
-        tools
-    }
-
-    pub(super) fn route_access(&self, ctx: Option<&Context>, target: &Target) -> Access {
-        let policy = &self.fleet.policy;
-        match ctx {
-            Some(ctx) => policy.access(ctx, &target.name),
-            None if policy.authorize.is_some() => Access::Hidden,
-            None => policy.access,
-        }
     }
 }

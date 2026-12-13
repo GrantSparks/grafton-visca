@@ -45,10 +45,10 @@ transports. Inspect the results as you go.
 ```jsonl
 {"name":"visca_cameras","arguments":{}}
 {"name":"visca_capabilities","arguments":{"camera":"wide"}}
-{"name":"visca_capabilities","arguments":{"camera":"lectern","noun":"zoom"}}
-{"name":"visca_read","arguments":{"camera":"lectern","noun":"zoom","property":"position"}}
-{"name":"visca_zoom","arguments":{"camera":"lectern","action":"set_position","position":4096}}
-{"name":"visca_read","arguments":{"camera":"lectern","noun":"zoom","property":"position"}}
+{"name":"visca_capabilities","arguments":{"camera":"lectern","group":"zoom"}}
+{"name":"visca_read","arguments":{"camera":"lectern","group":"zoom","property":"position"}}
+{"name":"visca_set_zoom","arguments":{"camera":"lectern","position":4096}}
+{"name":"visca_read","arguments":{"camera":"lectern","group":"zoom","property":"position"}}
 ```
 
 1. Listing and capability inspection perform no camera I/O. Check `access`,
@@ -150,7 +150,7 @@ entire example above.
 | --- | --- |
 | `visca_cameras` | List visible names, profile IDs, models, access, target IDs, connection status and capability URIs. Pass `{}`. |
 | `visca_capabilities` | Inspect one camera's profile facts, mount, motion support, properties, actions and required arguments. |
-| `visca_read` | Pass `noun`, `property` and any required selectors such as `preset` or `domain`. |
+| `visca_read` | Pass `group`, `property` and any required selectors such as `preset` or `domain`. |
 | `visca_<noun>` | Pass `action` and its named arguments. Check the specific action's confirmation and completion contract. |
 | `visca_motion` | Use `is_moving` or `wait_until_idle` to observe supported axes. |
 | `visca_wait` | Continue observing an operation by its returned `operation` string. |
@@ -165,9 +165,9 @@ inquiries and commands. The three motion methods use `visca_motion` and
 omitted. Raw protocol submission, session management and tuning remain host
 operations.
 
-To keep a report small, pass a `noun` such as `zoom` to `visca_capabilities`.
+To keep a report small, pass a `group` such as `zoom` to `visca_capabilities`.
 This limits `nouns` to the chosen group and keeps profile and motion facts.
-Omit `noun` for the full inventory, also available at the capabilities URI.
+Omit `group` for the full inventory, also available at the capabilities URI.
 Look under `nouns.<noun>` for each control group. Every visible group has
 a `uri`, a `properties` map and an `actions` map. An empty map means no such
 entries are available to the caller. Each entry lists argument schemas and
@@ -297,7 +297,7 @@ underlying Rust contracts.
 
 ## Resources, subscriptions and prompts
 
-Use `resources/list` or the `visca://cameras/{camera}/{noun}` template.
+Use `resources/list` or the `visca://cameras/{camera}/{group}` template.
 `visca://cameras/lectern/capabilities` returns the same capability report as
 the tool. In `visca://cameras/lectern/zoom`, look under
 `properties.position` for the same reading structure as `visca_read`.
@@ -319,7 +319,7 @@ releases the poller. Subscribe to `visca://cameras/lectern/diagnostics` for
 bounded session events. After a gap, read current state again.
 
 Both prompts are read-only. Use `visca_preflight` for a property check.
-Supply both `noun` and `property` or omit both to prefer zoom position,
+Supply both `group` and `property` or omit both to prefer zoom position,
 falling back to an available automatic property. Use `visca_shot_plan`
 for a zoom plan, optionally passing a decimal `position` string. Completions
 use the supplied camera and noun context. Enable `--workflow-skill` to offer

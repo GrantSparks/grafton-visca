@@ -3,8 +3,10 @@
 use super::{
     catalog::{Kind, Row},
     discovery::{axes, Action, Form},
+    guidance,
+    intent::ToolId,
     read::text,
-    Access, Object, Target,
+    schema, Access, Object, Target,
 };
 use crate::{error::Recovery, Error, HaltOutcome, HaltReport};
 use rmcp::model::{CallToolResponse, CallToolResult, ContentBlock, Resource};
@@ -74,17 +76,23 @@ pub(super) fn failure(error: &Error) -> Value {
 /// when the host implements dynamic authorization.
 pub(super) fn call_failure(
     selected: Option<(&std::sync::Arc<Target>, Access)>,
-    tool: &str,
+    tool: ToolId,
     args: &Object,
     error: &Error,
 ) -> Value {
     let mut value = failure(error);
     let Some((target, access)) = selected else {
+        value["next_call"] = guidance::call(ToolId::Cameras, json!({}));
         return value;
     };
-    if tool == "visca_read" {
-        if let (Ok(noun), Ok(property)) = (text(args, "noun"), text(args, "property")) {
-            value["noun"] = json!(noun);
+    let group = args
+        .get("group")
+        .and_then(Value::as_str)
+        .filter(|g| Target::groups(target.forms(), access).contains(*g));
+    value["next_call"] = target.correction(access, tool, args, group);
+    if tool == ToolId::Read {
+        if let (Ok(noun), Ok(property)) = (text(args, "group"), text(args, "property")) {
+            value["group"] = json!(noun);
             value["property"] = json!(property);
             let source = target
                 .forms()
@@ -101,10 +109,21 @@ pub(super) fn call_failure(
     scoped(target, "capabilities", value)
 }
 
-pub(super) fn command(target: &Target, row: &Row, mut value: Value) -> Value {
-    value["noun"] = json!(row.noun);
-    value["action"] = json!(row.method);
-    scoped(target, row.noun, value)
+pub(super) fn command(target: &Target, row: &Row, requested: &Object, mut value: Value) -> Value {
+    value["group"] = json!(row.group.name());
+    value["action"] = json!(row.intent.name);
+    value["requested"] = json!(requested);
+    value["verification"] = target.verification(row, requested);
+    if let Some(key) = row.setting() {
+        value["unit"] = json!(schema::unit(row.group.name(), key));
+    }
+    if row.axes(target.registration.profile()).is_some() {
+        value["rest"] = json!("unverified");
+    }
+    if value.get("next_call").is_none() && value["verification"]["call"].is_object() {
+        value["next_call"] = value["verification"]["call"].clone();
+    }
+    scoped(target, row.group.name(), value)
 }
 
 pub(super) fn halt(report: HaltReport, drive: bool) -> Value {
@@ -143,7 +162,19 @@ pub(super) fn scoped(target: &Target, noun: &str, mut value: Value) -> Value {
 }
 
 pub(super) fn resource(uri: &str) -> Resource {
+    let (camera, group) = super::resources::split_uri(uri).unwrap_or_default();
+    let (title, description) = match group {
+        "capabilities" => ("Capabilities", "Available groups, properties and actions for this caller."),
+        "profile" => ("Hardware profile", "Configured camera features, mount and transport framing."),
+        "diagnostics" => ("Diagnostics", "Subscribe for camera session events and gaps."),
+        "motion" => ("Motion", "Check movement using position samples on observable axes."),
+        "raw" => ("Custom inquiries", "Host-defined inquiries available by explicit request only."),
+        _ => (super::catalog::Group::title(group).unwrap_or(group),
+              "Camera readings with sources, units and freshness. Indexed properties require an explicit read."),
+    };
     Resource::new(uri, uri.trim_start_matches("visca://cameras/"))
+        .with_title(format!("{camera} — {title}"))
+        .with_description(description)
         .with_mime_type("application/json")
 }
 
@@ -170,7 +201,7 @@ pub(super) fn response(value: Value, links: bool) -> CallToolResponse {
 /// Describe both structured successes and actionable failures. Validation
 /// errors can occur before a target is selected, so only the former require
 /// an identified camera. Value domains are per property and per profile.
-pub(super) fn output_schema(name: &str, forms: &[(&Form, &str)]) -> Object {
+pub(super) fn output_schema(id: ToolId, forms: &[(&Form, &str)]) -> Object {
     let mut properties = json!({
         "status":{"type":"string"},
         "camera":{"type":"string"},
@@ -183,6 +214,7 @@ pub(super) fn output_schema(name: &str, forms: &[(&Form, &str)]) -> Object {
                 "stage":{"type":"string"},"certainty":{"type":"string"},
                 "retry_after_ms":{"type":"integer","minimum":0}
             }},
+        "next_call":{"type":"object","required":["name","arguments"]},
         "next_action":{"type":"string"}
     });
     let summary = || {
@@ -197,7 +229,7 @@ pub(super) fn output_schema(name: &str, forms: &[(&Form, &str)]) -> Object {
     };
     let availability = ["unconnected", "offline", "online"];
     // Only offer outcomes reachable through this peer's visible actions.
-    let mut operation = matches!(name, "visca_wait" | "visca_cancel");
+    let mut operation = matches!(id, ToolId::Wait | ToolId::Cancel);
     let mut drive = false;
     let mut applied = false;
     let mut admitted = false;
@@ -216,8 +248,8 @@ pub(super) fn output_schema(name: &str, forms: &[(&Form, &str)]) -> Object {
     }
     let mut required = vec!["camera", "uri"];
     let mut statuses = vec![];
-    match name {
-        "visca_cameras" => {
+    match id {
+        ToolId::Cameras => {
             let mut fields = summary();
             fields["status"] = json!({"enum":availability});
             properties["cameras"] = json!({"type":"array","items":{"type":"object",
@@ -226,42 +258,40 @@ pub(super) fn output_schema(name: &str, forms: &[(&Form, &str)]) -> Object {
             required = vec!["cameras"];
             statuses.push("configured");
         }
-        "visca_capabilities" => {
+        ToolId::Capabilities => {
             for (key, shape) in summary().as_object().into_iter().flatten() {
                 properties[key] = shape.clone();
             }
-            properties["facts"] = json!({"type":"object"});
-            properties["nouns"] = json!({
-                "type":"object",
-                "additionalProperties":{
-                    "type":"object",
-                    "required":["uri","properties","actions"],
-                    "properties":{
-                        "uri":{"type":"string","format":"uri"},
-                        "properties":{"type":"object"},
-                        "actions":{"type":"object"}
-                    }
-                }
-            });
+            properties["profile_uri"] = json!({"type":"string","format":"uri"});
+            properties["profile_info"] =
+                json!({"type":"object","required":["facts","mount","envelope"]});
+            properties["groups"] = json!({"type":"object","additionalProperties":{
+                "type":"object","required":["uri","properties","actions"],
+                "properties":{"uri":{"type":"string","format":"uri"},"properties":{"type":"array","items":{"type":"string"}},
+                    "actions":{"type":"object","additionalProperties":{"type":"string"}}}}});
+            properties["group"] = json!({"type":"string"});
+            for key in ["properties", "actions"] {
+                properties[key] = json!({"type":"object","additionalProperties":{"type":"object",
+                    "required":["tool","title","input_schema","example"]}});
+            }
             properties["motion"] = json!({"type":"object","required":[
-                "actions","observable_axes","settlement_axes","stop_all","stop_axes","command_cancel"
+                "observable_axes","settlement_axes","stop_all","stop_axes","command_cancel"
             ]});
-            required.extend([
-                "profile", "model", "target", "access", "nouns", "facts", "motion",
-            ]);
+            required.extend(["profile", "model", "target", "access", "profile_uri"]);
             statuses.extend(availability);
         }
-        "visca_read" => {
-            for key in ["property", "noun", "unit"] {
+        ToolId::Read => {
+            for key in ["property", "group", "unit"] {
                 properties[key] = json!({"type":"string"});
             }
             properties["source"] = json!({"enum":["inquiry","state_cache"]});
             properties["arguments"] = json!({"type":"object"});
+            properties["write_warning"] = json!({"type":"object","required":["message","allowed"]});
             properties["value"] = json!({"description":"Value in the property schema and unit from visca_capabilities."});
-            required.extend(["noun", "property", "source", "unit"]);
+            required.extend(["group", "property", "source", "unit"]);
             statuses.extend(["fresh", "last_applied", "unknown"]);
         }
-        "visca_motion" => {
+        ToolId::Motion => {
             properties["action"] = json!({"type":"string"});
             properties["evidence"] = json!({"const":"position_samples"});
             properties["moving"] = json!({"type":"boolean"});
@@ -269,16 +299,27 @@ pub(super) fn output_schema(name: &str, forms: &[(&Form, &str)]) -> Object {
             required.extend(["action", "moving", "axes", "evidence"]);
             statuses.push("observed");
         }
-        "visca_stop_all" => {
+        ToolId::StopAll => {
             required.extend(["halt_report", "rest"]);
             statuses.extend(["completed", "partial_failure"]);
         }
         _ => {
-            properties["noun"] = json!({"type":"string"});
+            properties["group"] = json!({"type":"string"});
             properties["action"] = json!({"type":"string"});
             properties["admitted"] = json!({"type":"boolean"});
             properties["applied"] = json!({"type":"boolean","description":"True only when protocol application was confirmed."});
-            required.extend(["noun", "action", "admitted", "applied"]);
+            properties["requested"] = json!({"type":"object"});
+            properties["unit"] = json!({"type":"string"});
+            properties["verification"] =
+                json!({"type":"object","required":["source","description"]});
+            required.extend([
+                "group",
+                "action",
+                "admitted",
+                "applied",
+                "requested",
+                "verification",
+            ]);
             if operation {
                 properties["operation"] = json!({"type":"string","format":"uuid"});
                 properties["expires_in_ms"] = json!({"type":"integer","minimum":0});
@@ -294,12 +335,12 @@ pub(super) fn output_schema(name: &str, forms: &[(&Form, &str)]) -> Object {
                 });
                 statuses.push("settled");
             }
-            match name {
-                "visca_wait" => {
+            match id {
+                ToolId::Wait => {
                     required.push("operation");
                     statuses.push("applied");
                 }
-                "visca_cancel" => {
+                ToolId::Cancel => {
                     properties["outcome"] = json!({"enum":["cancelled","completed"]});
                     required.extend(["operation", "outcome", "rest"]);
                     statuses.push("cancellation_resolved");
@@ -321,19 +362,23 @@ pub(super) fn output_schema(name: &str, forms: &[(&Form, &str)]) -> Object {
             }
         }
     }
-    if name == "visca_stop_all" || drive {
+    if id == ToolId::StopAll || drive {
         properties["halt_report"] = json!({"type":"object","required":["pan_tilt","zoom","focus"],
             "additionalProperties":{"type":"object","required":["status"]}});
     }
-    if name == "visca_stop_all" || operation || drive {
+    if id == ToolId::StopAll || operation || drive {
         properties["rest"] = json!({"const":"unverified"});
     }
     let mut success = json!({"required":required,"properties":{"status":{"enum":statuses}}});
+    if id == ToolId::Capabilities {
+        success["oneOf"] =
+            json!([{"required":["groups","motion"]},{"required":["group","properties","actions"]}]);
+    }
     if targeted {
         success["if"] = json!({"properties":{"status":{"const":"settled"}}});
         success["then"] = json!({"required":["settlement"]});
     }
-    if name == "visca_read" {
+    if id == ToolId::Read {
         success["if"] = json!({"properties":{"status":{"enum":["fresh","last_applied"]}}});
         success["then"] = json!({"required":["value"]});
     }

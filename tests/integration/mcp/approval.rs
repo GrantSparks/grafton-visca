@@ -3,10 +3,7 @@ use super::*;
 const STORE: &[u8] = &[0x81, 1, 4, 0x3f, 1, 3, 0xff];
 
 pub(super) fn store() -> CallToolRequestParams {
-    request(
-        "visca_presets",
-        json!({"camera":"lectern","action":"store","preset":3}),
-    )
+    request("visca_store_preset", json!({"camera":"lectern","preset":3}))
 }
 
 pub(super) async fn challenge(client: &Client) -> CallToolRequestParams {
@@ -57,11 +54,7 @@ async fn approval_is_single_use_and_bound_to_the_exact_request_and_principal() {
         true,
     )
     .await;
-    for (field, value) in [
-        ("camera", json!("wide")),
-        ("action", json!("clear")),
-        ("preset", json!(4)),
-    ] {
+    for (field, value) in [("camera", json!("wide")), ("preset", json!(4))] {
         let valid = challenge(&client).await;
         let mut changed = valid.clone();
         changed
@@ -72,6 +65,11 @@ async fn approval_is_single_use_and_bound_to_the_exact_request_and_principal() {
         reject(&client, changed).await;
         reject(&client, valid).await;
     }
+    let valid = challenge(&client).await;
+    let mut changed = valid.clone();
+    changed.name = "visca_clear_preset".into();
+    reject(&client, changed).await;
+    reject(&client, valid).await;
     reject(&second, challenge(&client).await).await;
     let mut declined = challenge(&client).await;
     declined.input_responses.as_mut().unwrap().insert(

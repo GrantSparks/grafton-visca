@@ -34,11 +34,11 @@ async fn stdio_discovers_offline_and_keeps_stdout_for_protocol() {
         assert_eq!(list["cameras"][0]["status"], "unconnected");
         assert_eq!(list["cameras"][0]["access"], "read_only");
         let tools = client.list_all_tools().await.unwrap();
-        assert!(!tools.iter().any(|t| t.name == "visca_zoom"));
+        assert!(!tools.iter().any(|t| t.name == "visca_set_zoom"));
         let error = error(
             &client,
             "visca_read",
-            json!({"noun":"zoom","property":"position"}),
+            json!({"group":"zoom","property":"position"}),
         )
         .await;
         assert!(!error.to_string().contains("127.0.0.1"));
@@ -183,12 +183,12 @@ async fn rehearse(client: &Client) {
     };
     assert_eq!(cameras["cameras"].as_array().unwrap().len(), 2);
     assert_eq!(wide["camera"], "wide");
-    assert_eq!(caps["nouns"].as_object().unwrap().len(), 1);
-    let zoom = &caps["nouns"]["zoom"];
-    assert_eq!(zoom["uri"], LECTERN);
+    assert_eq!(caps["group"], "zoom");
+    let zoom = caps;
+    assert_eq!(zoom["uri"], "visca://cameras/lectern/capabilities");
     assert_eq!(zoom["properties"]["position"]["unit"], "position_code");
     assert!(
-        zoom["actions"]["set_position"]["arguments"]["position"]["maximum"]
+        zoom["actions"]["set_position"]["input_schema"]["properties"]["position"]["maximum"]
             .as_u64()
             .unwrap()
             >= 4096
@@ -280,7 +280,7 @@ async fn standalone_http_rehearses_both_client_lifecycles() {
         let read = call(
             &second,
             "visca_read",
-            json!({"camera":"lectern","noun":"zoom","property":"position"}),
+            json!({"camera":"lectern","group":"zoom","property":"position"}),
         )
         .await;
         assert_eq!(read["value"], 4096, "clients share the camera");
@@ -350,8 +350,8 @@ async fn http_updates_and_cancellation_are_scoped_to_each_client() {
         .unwrap();
     for client in [&legacy, &modern] {
         let mut drive = Box::pin(client.call_tool(request(
-            "visca_zoom",
-            json!({"action":"tele","duration_ms":10000}),
+            "visca_drive_zoom",
+            json!({"direction":"in","duration_ms":10000}),
         )));
         let count = fake
             .writes()

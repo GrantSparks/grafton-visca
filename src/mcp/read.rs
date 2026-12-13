@@ -41,7 +41,7 @@ pub(super) enum Property {
 impl Property {
     pub fn names(&self) -> (&str, &str) {
         match self {
-            Self::Inquiry(row) => (row.noun, row.method),
+            Self::Inquiry(row) => (row.group.name(), row.method),
             Self::Cache(key) => (key.noun_name(), key.property_name()),
             Self::Mirror(_) => ("image", "mirror"),
             Self::Raw(name) => ("raw", name),
@@ -81,7 +81,7 @@ impl Property {
 
     pub fn reading(&self, target: &Target, mut value: Value) -> Value {
         let (noun, property) = self.names();
-        value["noun"] = json!(noun);
+        value["group"] = json!(noun);
         value["property"] = json!(property);
         value["source"] = json!(self.label());
         value["unit"] = json!(schema::unit(noun, property));
@@ -184,7 +184,7 @@ impl Target {
                 if !source.automatic() {
                     let arguments: Object = args
                         .iter()
-                        .filter(|(k, _)| !matches!(k.as_str(), "camera" | "noun" | "property"))
+                        .filter(|(k, _)| !matches!(k.as_str(), "camera" | "group" | "property"))
                         .map(|(k, v)| (k.clone(), v.clone()))
                         .collect();
                     if !arguments.is_empty() {

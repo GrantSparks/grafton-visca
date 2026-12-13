@@ -125,7 +125,7 @@ async fn full_mount_preserves_host_pages_identity_routes_and_subscription_filter
             )));
         builder = builder.connection(cfg, [(format!("wide{i}"), CAMERA)]);
     }
-    let server = builder.build().unwrap();
+    let server = builder.access(Access::Control).build().unwrap();
     let client = connect(server.mount(Studio), Operator::default(), false).await;
     let info = client.peer_info().unwrap();
     assert_eq!(info.server_info.as_ref().unwrap().name, "studio");
@@ -160,6 +160,10 @@ async fn full_mount_preserves_host_pages_identity_routes_and_subscription_filter
     assert_eq!(info.server_info.as_ref().unwrap().name, "studio");
     assert!(info.capabilities.resources.is_some());
     let tools = modern.list_all_tools().await.unwrap();
+    let direct = connect(server.clone(), Operator::default(), true).await;
+    let camera_tools = direct.list_all_tools().await.unwrap();
+    assert!(camera_tools.len() > direct.list_tools(None).await.unwrap().tools.len());
+    assert_eq!(json!(&tools[3..]), json!(camera_tools));
     for name in ["visca_cameras", "host_first", "host_last", "routed"] {
         assert_eq!(tools.iter().filter(|t| t.name == name).count(), 1);
     }
@@ -228,21 +232,18 @@ async fn tools_and_prompts_can_be_merged_independently() {
             && info.capabilities.prompts.is_none()
     );
     assert_eq!(call(&client, "routed", json!({})).await["router"], true);
-    let caps = call(&client, "visca_capabilities", json!({})).await;
-    assert_eq!(
-        caps["nouns"]["zoom"]["properties"]["position"]["unit"],
-        "position_code"
-    );
-    call(
+    let caps = call(
         &client,
-        "visca_zoom",
-        json!({"action":"set_position","position":4096}),
+        "visca_capabilities",
+        json!({"group":"zoom","property":"position"}),
     )
     .await;
+    assert_eq!(caps["properties"]["position"]["unit"], "position_code");
+    call(&client, "visca_set_zoom", json!({"position":4096})).await;
     let reading = result(
         &client,
         "visca_read",
-        json!({"noun":"zoom","property":"position"}),
+        json!({"group":"zoom","property":"position"}),
     )
     .await;
     assert_eq!(reading.structured_content.unwrap()["value"], 4096);
@@ -289,12 +290,7 @@ async fn unknown_tool_is_a_protocol_error_and_known_invalid_input_is_a_tool_erro
             );
         }
         for value in [32767, 55555] {
-            let invalid = error(
-                &client,
-                "visca_zoom",
-                json!({"action":"set_position","position":value}),
-            )
-            .await;
+            let invalid = error(&client, "visca_set_zoom", json!({"position":value})).await;
             assert_eq!(invalid["camera"], "lectern");
             assert_eq!(invalid["error"]["expected"]["maximum"], 16384);
         }

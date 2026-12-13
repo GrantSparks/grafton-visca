@@ -46,8 +46,8 @@ async fn one_owner_serves_typed_and_erased_serial_targets_across_clients() {
     assert_eq!(value["uri"], "visca://cameras/wide/zoom");
     let answer = result(
         &other,
-        "visca_zoom",
-        json!({"camera":"lectern","action":"set_position","position":4096}),
+        "visca_set_zoom",
+        json!({"camera":"lectern","position":4096}),
     )
     .await;
     assert_eq!(answer.content[1].as_resource_link().unwrap().uri, LECTERN);
@@ -55,7 +55,7 @@ async fn one_owner_serves_typed_and_erased_serial_targets_across_clients() {
     assert_eq!(move_result["status"], "applied");
     let observed = call(&client, "visca_read", read("lectern")).await;
     let tools = other.list_all_tools().await.unwrap();
-    for (name, body) in [("visca_zoom", &move_result), ("visca_read", &observed)] {
+    for (name, body) in [("visca_set_zoom", &move_result), ("visca_read", &observed)] {
         let schema = tools
             .iter()
             .find(|t| t.name == name)
@@ -104,7 +104,7 @@ async fn tools_prompts_and_resources_share_inquiries_and_state_cache() {
     let session = session(&fake).await;
     let server = server(&session);
     let client = connect(server.clone(), Operator::default(), true).await;
-    let cached = json!({"noun":"streaming","property":"multicast"});
+    let cached = json!({"group":"streaming","property":"multicast"});
     assert_eq!(
         call(&client, "visca_read", cached.clone()).await["status"],
         "unknown"
@@ -147,7 +147,7 @@ async fn tools_prompts_and_resources_share_inquiries_and_state_cache() {
     let read = call(
         &client,
         "visca_read",
-        json!({"noun":"zoom","property":"position"}),
+        json!({"group":"zoom","property":"position"}),
     )
     .await;
     assert_eq!(read["value"], 4096);
@@ -199,15 +199,16 @@ async fn custom_picture_effects_preserve_checked_codes_and_only_write_listed_val
         .build()
         .unwrap();
     let client = connect(server.clone(), Operator::default(), true).await;
-    let caps = call(&client, "visca_capabilities", json!({"noun":"image"})).await;
-    let group = &caps["nouns"]["image"];
-    let write = &group["actions"]["set_picture_effect"]["arguments"]["picture_effect"];
+    let caps = call(&client, "visca_capabilities", json!({"group":"image"})).await;
+    let group = &caps;
+    let write =
+        &group["actions"]["set_picture_effect"]["input_schema"]["properties"]["picture_effect"];
     let args = |code| json!({"action":"set_picture_effect", "picture_effect":{"unknown":code}});
     discovery::validate(write, &args(5)["picture_effect"]);
     let observed = call(
         &client,
         "visca_read",
-        json!({"noun":"image","property":"picture_effect"}),
+        json!({"group":"image","property":"picture_effect"}),
     )
     .await;
     assert_eq!(observed["value"], json!({"unknown":7}));
@@ -252,7 +253,7 @@ async fn raw_extension_accepts_only_the_host_reviewed_inquiry() {
     error(
         &client,
         "visca_read",
-        json!({"noun":"raw","property":"probe","frame":[129,9,4,255]}),
+        json!({"group":"raw","property":"probe","frame":[129,9,4,255]}),
     )
     .await;
     let raw = resource(&client, "visca://cameras/lectern/raw").await;
@@ -264,7 +265,7 @@ async fn raw_extension_accepts_only_the_host_reviewed_inquiry() {
     let data = call(
         &client,
         "visca_read",
-        json!({"noun":"raw","property":"probe"}),
+        json!({"group":"raw","property":"probe"}),
     )
     .await;
     assert_eq!(data["value"], json!([1, 0, 0, 0]));
@@ -288,7 +289,7 @@ async fn a_failed_refresh_labels_stale_data_without_claiming_a_fresh_result() {
     let session = session(&fake).await;
     let server = server(&session);
     let client = connect(server.clone(), Operator::default(), false).await;
-    let args = json!({"noun":"zoom","property":"position"});
+    let args = json!({"group":"zoom","property":"position"});
     assert_eq!(
         call(&client, "visca_read", args.clone()).await["status"],
         "fresh"
@@ -322,12 +323,12 @@ async fn indexed_values_and_combined_image_state_use_the_public_property_shapes(
     let session = session(&fake).await;
     let server = server(&session);
     let client = connect(server.clone(), Operator::default(), true).await;
-    let normalized = json!({"action":"set_normalized","domain":"optical","normalized":0.25});
-    call(&client, "visca_zoom", normalized).await;
+    let normalized = json!({"domain":"optical","normalized":0.25});
+    call(&client, "visca_set_zoom_normalized", normalized).await;
     let value = call(
         &client,
         "visca_read",
-        json!({"noun":"zoom","property":"normalized","domain":"optical"}),
+        json!({"group":"zoom","property":"normalized","domain":"optical"}),
     )
     .await;
     assert_eq!(value["arguments"], json!({"domain":"optical"}));
@@ -336,7 +337,7 @@ async fn indexed_values_and_combined_image_state_use_the_public_property_shapes(
     let mirrored = call(
         &client,
         "visca_read",
-        json!({"noun":"image","property":"mirror"}),
+        json!({"group":"image","property":"mirror"}),
     )
     .await;
     assert_eq!(mirrored["value"], true);
@@ -352,10 +353,15 @@ async fn pan_tilt_limit_updates_keep_the_same_corner_and_position_across_writes_
     let session = session(&fake).await;
     let server = server(&session);
     let client = connect(server.clone(), Operator::default(), false).await;
-    let read_limit = json!({"noun":"pan_tilt","property":"limit"});
+    let read_limit = json!({"group":"pan_tilt","property":"limit"});
     let limit = json!({"corner":"down_left","position":{"pan":0.0,"tilt":0.0}});
-    let caps = call(&client, "visca_capabilities", json!({})).await;
-    let shape = &caps["nouns"]["pan_tilt"]["properties"]["limit"]["schema"];
+    let caps = call(
+        &client,
+        "visca_capabilities",
+        json!({"group":"pan_tilt", "property":"limit"}),
+    )
+    .await;
+    let shape = &caps["properties"]["limit"]["schema"];
     let set = json!({"action":"set_limit","limit":limit});
     for position in [
         json!(null),

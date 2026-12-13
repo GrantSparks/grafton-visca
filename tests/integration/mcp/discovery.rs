@@ -39,49 +39,70 @@ async fn profiles_tools_and_examples_are_exact_without_connecting() {
     let cameras = call(&client, "visca_cameras", json!({})).await;
     let caps = call(&client, "visca_capabilities", json!({"camera":"lectern"})).await;
     let wide = call(&client, "visca_capabilities", json!({"camera":"wide"})).await;
-    let custom = call(&client, "visca_capabilities", json!({"camera":"custom"})).await;
+    let custom = call(
+        &client,
+        "visca_capabilities",
+        json!({"camera":"custom","group":"zoom","action":"set_position"}),
+    )
+    .await;
     assert_eq!(cameras["cameras"].as_array().unwrap().len(), 3);
     assert!(!cameras.to_string().contains("127.0.0.1"));
     assert_eq!(caps["status"], "unconnected");
     let zoom = call(
         &client,
         "visca_capabilities",
-        json!({"camera":"lectern","noun":"zoom"}),
-    )
-    .await;
-    assert_eq!(zoom["nouns"], json!({"zoom":caps["nouns"]["zoom"]}));
-    assert_eq!(zoom["motion"], caps["motion"]);
-    assert_eq!(zoom["facts"], caps["facts"]);
-    error(
-        &client,
-        "visca_capabilities",
-        json!({"camera":"lectern","noun":"nd_filter"}),
+        json!({"camera":"lectern","group":"zoom"}),
     )
     .await;
     assert_eq!(
-        caps["nouns"]["zoom"]["properties"]["position"]["schema"]["maximum"],
-        0x7fff
+        caps["groups"]["zoom"]["actions"]["set_position"],
+        "visca_set_zoom"
     );
+    assert_eq!(zoom["group"], "zoom");
+    assert!(zoom.get("groups").is_none() && zoom.get("motion").is_none());
+    assert!(zoom.get("profile_info").is_none() && caps.get("profile_info").is_none());
+    let motion = call(
+        &client,
+        "visca_capabilities",
+        json!({"camera":"lectern","group":"motion"}),
+    )
+    .await;
+    let profile = call(
+        &client,
+        "visca_capabilities",
+        json!({"camera":"lectern","include_profile":true}),
+    )
+    .await;
+    let info = resource(&client, caps["profile_uri"].as_str().unwrap()).await;
+    assert!(info["facts"]["zoom"].is_object());
+    assert_eq!(info, profile["profile_info"]);
+    error(
+        &client,
+        "visca_capabilities",
+        json!({"camera":"lectern","group":"nd_filter"}),
+    )
+    .await;
+    assert_eq!(zoom["properties"]["position"]["schema"]["maximum"], 0x7fff);
     assert_eq!(
         caps["motion"]["stop_axes"],
         json!(["pan_tilt", "zoom", "focus"])
     );
     assert_eq!(
-        caps["motion"]["actions"]["wait_until_idle"]["arguments"]["timeout_ms"]["default"],
+        motion["actions"]["wait_until_idle"]["input_schema"]["properties"]["timeout_ms"]["default"],
         5000
     );
     assert_eq!(
-        caps["nouns"]["zoom"]["actions"]["set_position"]["arguments"]["timeout_ms"]["default"],
+        zoom["actions"]["set_position"]["input_schema"]["properties"]["timeout_ms"]["default"],
         5000
     );
     assert_eq!(custom["profile"], "custom");
     assert_eq!(
-        custom["nouns"]["zoom"]["actions"]["set_position"]["arguments"]["position"]["maximum"],
+        custom["actions"]["set_position"]["input_schema"]["properties"]["position"]["maximum"],
         0x7000
     );
     assert_eq!(wide["profile"], "sony_fr7");
-    assert!(!wide["nouns"]["nd_filter"].is_null());
-    assert!(caps["nouns"]["nd_filter"].is_null());
+    assert!(!wide["groups"]["nd_filter"].is_null());
+    assert!(caps["groups"]["nd_filter"].is_null());
     for t in &tools {
         let schema = json!(t.input_schema);
         let validator = jsonschema::validator_for(&schema).expect("valid tool schema");
@@ -108,62 +129,74 @@ async fn profiles_tools_and_examples_are_exact_without_connecting() {
         if t.name == "visca_capabilities" {
             validate(&output, &caps);
         }
-        if matches!(t.name.as_ref(), "visca_power" | "visca_zoom") {
-            for field in ["operation", "settlement", "halt_report"] {
-                assert_eq!(
-                    output["properties"].get(field).is_some(),
-                    t.name == "visca_zoom",
-                    "{} output field {field}",
-                    t.name
-                );
-            }
-        }
-        if t.name == "visca_zoom" {
-            for action in ["tele", "wide"] {
-                let mut drive = json!({"camera":"lectern","action":action,"duration_ms":100});
+        assert!(
+            !t.title.as_deref().unwrap_or_default().is_empty(),
+            "{}",
+            t.name
+        );
+        if t.name == "visca_drive_zoom" {
+            assert!(output["properties"].get("halt_report").is_some());
+            for direction in ["in", "out"] {
+                let mut drive = json!({"camera":"lectern","direction":direction,"duration_ms":100});
                 assert!(validator.is_valid(&drive));
                 drive["speed"] = json!({"level":"medium"});
-                assert!(!validator.is_valid(&drive));
-                drive["action"] = json!(format!("{action}_variable"));
                 assert!(validator.is_valid(&drive));
+                drive["duration_ms"] = json!(0);
+                assert!(!validator.is_valid(&drive));
             }
-            assert!(!validator
-                .is_valid(&json!({"camera":"lectern","action":"set_position","position":0x5000})));
-            assert!(validator
-                .is_valid(&json!({"camera":"custom","action":"set_position","position":0x5000})));
-            assert!(!validator.is_valid(&json!({"camera":"lectern","action":"set_position","position":0,"wait":"admitted","timeout_ms":200})));
-            assert!(!validator
-                .is_valid(&json!({"camera":"other","action":"set_position","position":0})));
-            assert_eq!(schema["required"], json!(["camera", "action"]));
+            for key in ["camera", "direction", "speed", "duration_ms"] {
+                assert!(schema["properties"].get(key).is_some(), "missing {key}");
+            }
+        }
+        if t.name == "visca_set_zoom" {
+            for field in ["operation", "settlement"] {
+                assert!(output["properties"].get(field).is_some());
+            }
+            assert!(output["properties"].get("halt_report").is_none());
+            assert!(!validator.is_valid(&json!({"camera":"lectern","position":0x5000})));
+            assert!(validator.is_valid(&json!({"camera":"custom","position":0x5000})));
+            assert!(!validator.is_valid(
+                &json!({"camera":"lectern","position":0,"wait":"admitted","timeout_ms":200})
+            ));
+            assert!(!validator.is_valid(&json!({"camera":"other","position":0})));
+            assert_eq!(schema["required"], json!(["camera", "position"]));
+            for key in ["camera", "position", "wait", "timeout_ms"] {
+                assert!(schema["properties"].get(key).is_some(), "missing {key}");
+            }
+            let exact = &zoom["actions"]["set_position"];
+            assert_eq!(exact["tool"], t.name.as_ref());
+            validate(&exact["input_schema"], &exact["example"]["arguments"]);
+            validate(&schema, &exact["example"]["arguments"]);
+            assert!(!jsonschema::is_valid(
+                &exact["input_schema"],
+                &json!({"camera":"lectern","position":4096,"wait":"admitted","timeout_ms":1})
+            ));
         }
         if t.name == "visca_read" {
-            let mut indexed = json!({"camera":"lectern","noun":"zoom","property":"normalized"});
+            let mut indexed = json!({"camera":"lectern","group":"zoom","property":"normalized"});
             assert!(!validator.is_valid(&indexed));
             indexed["domain"] = json!("optical");
             assert!(validator.is_valid(&indexed));
             indexed["property"] = json!("position");
             assert!(!validator.is_valid(&indexed));
-            let mut sony = json!({"camera":"wide","noun":"nd_filter","property":"position"});
-            let key = wide["nouns"]["nd_filter"]["properties"]
-                .as_object()
-                .unwrap()
-                .iter()
-                .find(|(_, entry)| entry["automatic"] == true)
-                .unwrap()
-                .0;
-            sony["property"] = json!(key);
+            let mut sony = json!({"camera":"wide","group":"nd_filter","property":"position"});
+            let key = &wide["groups"]["nd_filter"]["properties"][0];
+            sony["property"] = key.clone();
             assert!(validator.is_valid(&sony));
             sony["camera"] = json!("lectern");
             assert!(!validator.is_valid(&sony));
         }
     }
-    assert!(tools.len() <= 21);
+    assert!(tools.len() <= 35);
     assert_eq!(
         resource(&client, "visca://cameras/lectern/capabilities").await,
         caps
     );
     let templates = client.list_all_resource_templates().await.unwrap();
-    assert_eq!(templates[0].uri_template, "visca://cameras/{camera}/{noun}");
+    assert_eq!(
+        templates[0].uri_template,
+        "visca://cameras/{camera}/{group}"
+    );
     let mut req = CompleteRequestParams::new(
         Reference::for_prompt("visca_preflight"),
         ArgumentInfo::new("property", "po"),
@@ -171,7 +204,7 @@ async fn profiles_tools_and_examples_are_exact_without_connecting() {
     req.context = Some(CompletionContext::with_arguments(
         [
             ("camera".to_owned(), "lectern".to_owned()),
-            ("noun".to_owned(), "zoom".to_owned()),
+            ("group".to_owned(), "zoom".to_owned()),
         ]
         .into(),
     ));
@@ -260,6 +293,20 @@ async fn validation_and_authorization_precede_selection_and_io() {
         true,
     )
     .await;
+    let first = operator.list_tools(None).await.unwrap();
+    for name in [
+        "visca_cameras",
+        "visca_capabilities",
+        "visca_read",
+        "visca_stop_all",
+        "visca_set_zoom",
+    ] {
+        assert!(first.tools.iter().any(|t| t.name == name));
+    }
+    let cursor = first.next_cursor.expect("control has more tools");
+    let page = Some(PaginatedRequestParams::default().with_cursor(Some(cursor)));
+    assert!(operator.list_tools(page.clone()).await.is_ok());
+    assert!(viewer.list_tools(page).await.is_err());
     let tools = viewer.list_all_tools().await.unwrap();
     assert!(tools
         .iter()
@@ -268,7 +315,7 @@ async fn validation_and_authorization_precede_selection_and_io() {
     let resources = viewer.list_all_resources().await.unwrap();
     assert!(resources.iter().all(|r| !r.uri.contains("/wide/")));
     let view = call(&viewer, "visca_capabilities", json!({"camera":"lectern"})).await;
-    assert_eq!(view["nouns"]["zoom"]["actions"], json!({}));
+    assert_eq!(view["groups"]["zoom"]["actions"], json!({}));
     assert_eq!(view["motion"]["stop_axes"], json!([]));
     assert_eq!(
         call(&viewer, "visca_cameras", json!({})).await["cameras"]
@@ -278,15 +325,12 @@ async fn validation_and_authorization_precede_selection_and_io() {
         1
     );
     for (tool, args) in [
-        ("visca_read", json!({"noun":"zoom","property":"position"})),
+        ("visca_read", json!({"group":"zoom","property":"position"})),
         (
             "visca_read",
-            json!({"camera":"wide","noun":"zoom","property":"position"}),
+            json!({"camera":"wide","group":"zoom","property":"position"}),
         ),
-        (
-            "visca_zoom",
-            json!({"camera":"lectern","action":"set_position","position":4}),
-        ),
+        ("visca_set_zoom", json!({"camera":"lectern","position":4})),
         ("visca_stop_all", json!({"camera":"lectern"})),
     ] {
         error(&viewer, tool, args).await;
@@ -315,40 +359,43 @@ async fn validation_and_authorization_precede_selection_and_io() {
         ("visca_capabilities", json!({"camera":null})),
         (
             "visca_read",
-            json!({"camera":"lectern","noun":"zoom","property":"normalized"}),
+            json!({"camera":"lectern","group":"zoom","property":"normalized"}),
         ),
         (
             "visca_read",
-            json!({"camera":"lectern","noun":"zoom","property":"position","position":0}),
+            json!({"camera":"lectern","group":"zoom","property":"position","position":0}),
         ),
         (
             "visca_read",
-            json!({"camera":"lectern","noun":"raw","property":"frame"}),
+            json!({"camera":"lectern","group":"raw","property":"frame"}),
         ),
         (
-            "visca_zoom",
-            json!({"camera":"lectern","action":"set_position","position":16385}),
+            "visca_set_zoom",
+            json!({"camera":"lectern","position":16385}),
         ),
         (
-            "visca_zoom",
-            json!({"camera":"lectern","action":"set_position","position":0,"wait":"admitted","timeout_ms":200}),
+            "visca_set_zoom",
+            json!({"camera":"lectern","position":0,"wait":"admitted","timeout_ms":200}),
         ),
         (
-            "visca_zoom",
-            json!({"camera":"lectern","action":"set_position","position":0,"timeout_ms":null}),
+            "visca_set_zoom",
+            json!({"camera":"lectern","position":0,"timeout_ms":null}),
         ),
         (
-            "visca_zoom",
-            json!({"camera":"lectern","action":"set_position","position":0,"host":"localhost"}),
+            "visca_set_zoom",
+            json!({"camera":"lectern","position":0,"host":"localhost"}),
         ),
         (
-            "visca_zoom",
-            json!({"camera":"lectern","action":"tele_variable","speed":{"level":"low","extra":12},"duration_ms":1}),
+            "visca_drive_zoom",
+            json!({"camera":"lectern","direction":"in","speed":{"level":"low","extra":12},"duration_ms":1}),
         ),
-        ("visca_zoom", json!({"camera":"lectern","action":"tele"})),
         (
-            "visca_zoom",
-            json!({"camera":"lectern","action":"tele","duration_ms":10001}),
+            "visca_drive_zoom",
+            json!({"camera":"lectern","direction":"in"}),
+        ),
+        (
+            "visca_drive_zoom",
+            json!({"camera":"lectern","direction":"in","duration_ms":10001}),
         ),
         (
             "visca_zoom",
@@ -363,20 +410,20 @@ async fn validation_and_authorization_precede_selection_and_io() {
             json!({"camera":"wide","action":"is_moving","axes":[]}),
         ),
         (
-            "visca_pan_tilt",
-            json!({"camera":"wide","action":"absolute","position":{"pan":0,"tilt":null},"speed":{"level":"medium"}}),
+            "visca_set_pan_tilt",
+            json!({"camera":"wide","position":{"pan":0,"tilt":null},"speed":{"level":"medium"}}),
         ),
         (
-            "visca_pan_tilt",
-            json!({"camera":"wide","action":"absolute","position":[0,0],"speed":{"level":"medium"}}),
+            "visca_set_pan_tilt",
+            json!({"camera":"wide","position":[0,0],"speed":{"level":"medium"}}),
         ),
         (
-            "visca_pan_tilt",
-            json!({"camera":"wide","action":"absolute","position":{"pan":0,"tilt":0},"speed":{"exact":[1,1]}}),
+            "visca_set_pan_tilt",
+            json!({"camera":"wide","position":{"pan":0,"tilt":0},"speed":{"exact":[1,1]}}),
         ),
         (
-            "visca_pan_tilt",
-            json!({"camera":"wide","action":"absolute","position":{"pan":0,"tilt":0},"speed":{"exact":{"pan":1,"tilt":1,"zoom":1}}}),
+            "visca_set_pan_tilt",
+            json!({"camera":"wide","position":{"pan":0,"tilt":0},"speed":{"exact":{"pan":1,"tilt":1,"zoom":1}}}),
         ),
         ("visca_stop_all", json!({})),
         ("visca_stop_all", json!({"camera":"*"})),
@@ -427,14 +474,35 @@ async fn zoom_validation_reports_the_selected_cameras_limit() {
     let session = session(&fake).await;
     let server = server(&session);
     let client = connect(server.clone(), Operator::default(), true).await;
-    let caps = call(&client, "visca_capabilities", json!({"noun":"zoom"})).await;
-    let max = &caps["nouns"]["zoom"]["actions"]["set_position"]["arguments"]["position"]["maximum"];
-    let reply = error(
+    let caps = call(&client, "visca_capabilities", json!({"group":"zoom"})).await;
+    let max = &caps["actions"]["set_position"]["input_schema"]["properties"]["position"]["maximum"];
+    let reply = error(&client, "visca_set_zoom", json!({"position":55555})).await;
+    assert_eq!(
+        reply["next_call"],
+        json!({"name":"visca_capabilities","arguments":{
+            "camera":"lectern","group":"zoom","action":"set_position"
+        }})
+    );
+    let correction = follow(&client, &reply["next_call"]).await;
+    assert_eq!(
+        correction["actions"]["set_position"],
+        caps["actions"]["set_position"]
+    );
+    assert_eq!(correction["actions"].as_object().unwrap().len(), 1);
+    assert_eq!(correction["properties"], json!({}));
+    let save = call(
         &client,
-        "visca_zoom",
-        json!({"action":"set_position","position":55555}),
+        "visca_capabilities",
+        json!({"group":"system","action":"save_settings"}),
     )
     .await;
+    let save = &save["actions"]["save_settings"];
+    assert_eq!(save["verification"]["source"], "unavailable");
+    assert!(save["verification"].get("call").is_none());
+    assert!(save["description"]
+        .as_str()
+        .unwrap()
+        .contains("persistence"));
     server.shutdown().await.unwrap();
     session.close().await.unwrap();
     assert!(fake.writes().is_empty());
@@ -458,7 +526,7 @@ async fn fresh_zoom_values_conform_to_the_advertised_read_schema() {
     let session = session(&fake).await;
     let server = server(&session);
     let client = connect(server.clone(), Operator::default(), true).await;
-    let caps = call(&client, "visca_capabilities", json!({"noun":"zoom"})).await;
+    let caps = call(&client, "visca_capabilities", json!({"group":"zoom"})).await;
     let reading = result(&client, "visca_read", read("lectern")).await;
     let data = reading.structured_content.unwrap();
     server.shutdown().await.unwrap();
@@ -467,8 +535,5 @@ async fn fresh_zoom_values_conform_to_the_advertised_read_schema() {
     assert_eq!(data["status"], "fresh");
     assert_eq!(data["value"], 24576);
     assert_eq!(data["write_warning"]["allowed"]["maximum"], 16384);
-    validate(
-        &caps["nouns"]["zoom"]["properties"]["position"]["schema"],
-        &data["value"],
-    );
+    validate(&caps["properties"]["position"]["schema"], &data["value"]);
 }

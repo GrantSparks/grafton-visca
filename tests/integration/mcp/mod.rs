@@ -144,7 +144,7 @@ fn server(session: &Session) -> ViscaServer {
 }
 
 fn read(camera: &str) -> Value {
-    json!({"camera":camera,"noun":"zoom","property":"position"})
+    json!({"camera":camera,"group":"zoom","property":"position"})
 }
 
 fn request(tool: &str, args: Value) -> CallToolRequestParams {
@@ -165,6 +165,15 @@ async fn call(client: &Client, tool: &str, args: Value) -> Value {
     let text = &answer.content[0].as_text().expect("text fallback").text;
     assert_eq!(serde_json::from_str::<Value>(text).unwrap(), data);
     data
+}
+
+async fn follow(client: &Client, next: &Value) -> Value {
+    call(
+        client,
+        next["name"].as_str().expect("tool name"),
+        next["arguments"].clone(),
+    )
+    .await
 }
 
 async fn error(client: &Client, tool: &str, args: Value) -> Value {

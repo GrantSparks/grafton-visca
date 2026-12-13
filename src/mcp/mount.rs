@@ -186,23 +186,46 @@ macro_rules! delegate_notifications {
     )*};
 }
 
-// Keep host pages intact and append camera and router entries only once,
-// at the end. Only resources have a second, independent series of pages.
+// Host cursors are opaque, so they may themselves start with "visca/".
+// Wrap once before returning them and unwrap once before delegating.
+fn camera_page(req: &mut Option<PaginatedRequestParams>) -> Rpc<bool> {
+    let Some(cursor) = req.as_mut().and_then(|p| p.cursor.as_mut()) else {
+        return Ok(false);
+    };
+    if cursor.starts_with("visca/") {
+        return Ok(true);
+    }
+    *cursor = cursor
+        .strip_prefix("host/")
+        .ok_or_else(|| ErrorData::invalid_params("Invalid page cursor", None))?
+        .to_owned();
+    Ok(false)
+}
+
+// Append router entries and the first camera page only at the end of
+// the host's list. Later pages belong exclusively to the camera service.
 macro_rules! combined_list {
-    ($method:ident,$result:ident,$items:ident,$capability:ident,$routes:ident) => {
-        async fn $method(&self, req: Option<PaginatedRequestParams>, ctx: Context) -> Rpc<$result> {
-            let mut page = if self.host.get_info().capabilities.$capability.is_some() {
+    ($method:ident,$result:ident,$items:ident,$capability:ident, $($routes:ident)?) => {
+        async fn $method(&self, mut req: Option<PaginatedRequestParams>, ctx: Context) -> Rpc<$result> {
+            let host_paged = self.host.get_info().capabilities.$capability.is_some();
+            if (host_paged && camera_page(&mut req)?) ||
+                (!host_paged && req.as_ref().is_some_and(|p| p.cursor.is_some())) {
+                return self.cameras.$method(req, ctx).await;
+            }
+            let mut page = if host_paged {
                 self.host.$method(req, ctx.clone()).await?
             } else {
-                super::server::first_page(req)?;
                 $result::default()
             };
-            if page.next_cursor.is_none() {
-                if let Some(router) = &self.router {
+            if let Some(cursor) = page.next_cursor.as_mut() {
+                cursor.insert_str(0, "host/");
+            } else {
+                $(if let Some(router) = &self.router {
                     page.$items.extend(router.$routes.list_all());
-                }
-                page.$items
-                    .extend(self.cameras.$method(None, ctx).await?.$items);
+                })?
+                let cameras = self.cameras.$method(None, ctx).await?;
+                page.$items.extend(cameras.$items);
+                page.next_cursor = cameras.next_cursor;
                 page.cache_scope = Some(CacheScope::Private);
                 page.ttl_ms = Some(0);
             }
@@ -250,7 +273,7 @@ impl<H: ServerHandler> ServerHandler for Mounted<H> {
     );
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        if super::discovery::known_tool(name) {
+        if super::intent::ToolId::from_name(name).is_some() {
             return self.cameras.get_tool(name);
         }
         self.router
@@ -259,7 +282,7 @@ impl<H: ServerHandler> ServerHandler for Mounted<H> {
             .or_else(|| self.host.get_tool(name))
     }
     async fn call_tool(&self, req: CallToolRequestParams, ctx: Context) -> Rpc<CallToolResponse> {
-        if super::discovery::known_tool(&req.name) {
+        if super::intent::ToolId::from_name(&req.name).is_some() {
             return self.cameras.call_tool(req, ctx).await;
         }
         if let Some(router) = &self.router {
@@ -304,35 +327,7 @@ impl<H: ServerHandler> ServerHandler for Mounted<H> {
         }
         self.host.complete(req, ctx).await
     }
-    async fn list_resources(
-        &self,
-        mut req: Option<PaginatedRequestParams>,
-        ctx: Context,
-    ) -> Rpc<ListResourcesResult> {
-        if self.host.get_info().capabilities.resources.is_none() {
-            return self.cameras.list_resources(req, ctx).await;
-        }
-        if let Some(cursor) = req.as_mut().and_then(|p| p.cursor.as_mut()) {
-            if cursor.starts_with("visca/") {
-                return self.cameras.list_resources(req, ctx).await;
-            }
-            *cursor = cursor
-                .strip_prefix("host/")
-                .ok_or_else(|| ErrorData::invalid_params("Invalid resource cursor", None))?
-                .to_owned();
-        }
-        let mut page = self.host.list_resources(req, ctx.clone()).await?;
-        if let Some(cursor) = page.next_cursor.as_mut() {
-            cursor.insert_str(0, "host/");
-        } else {
-            let cameras = self.cameras.list_resources(None, ctx).await?;
-            page.resources.extend(cameras.resources);
-            page.next_cursor = cameras.next_cursor;
-            page.cache_scope = Some(CacheScope::Private);
-            page.ttl_ms = Some(0);
-        }
-        Ok(page)
-    }
+    combined_list!(list_resources, ListResourcesResult, resources, resources,);
     async fn list_resource_templates(
         &self,
         req: Option<PaginatedRequestParams>,

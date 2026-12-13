@@ -16,7 +16,7 @@ use super::{
 };
 use crate::Result;
 
-pub(super) const TEMPLATE: &str = "visca://cameras/{camera}/{noun}";
+pub(super) const TEMPLATE: &str = "visca://cameras/{camera}/{group}";
 pub(super) const SKILL_URI: &str = "skill://visca-workflow/SKILL.md";
 const WORKFLOW: &str = include_str!("workflow.md");
 const PREFLIGHT: &str = "visca_preflight";
@@ -51,7 +51,7 @@ fn unknown() -> ErrorData {
 impl Target {
     fn nouns(&self, access: Access) -> BTreeSet<&str> {
         let mut names = Self::groups(self.forms(), access);
-        names.extend(["capabilities", "diagnostics"]);
+        names.extend(["capabilities", "diagnostics", "profile"]);
         names
     }
 
@@ -122,7 +122,7 @@ impl Target {
         result::scoped(
             self,
             noun,
-            json!({"status":status,"noun":noun,"properties":properties}),
+            json!({"status":status,"group":noun,"properties":properties}),
         )
     }
 }
@@ -193,7 +193,14 @@ impl ViscaServer {
         } else {
             let (target, access, noun) = self.resolve(ctx, uri)?;
             let value = if noun == "capabilities" {
-                target.capabilities(access, self.fleet.policy.confirmation, None)
+                target.capabilities(
+                    access,
+                    self.fleet.policy.confirmation,
+                    &Object::new(),
+                    self.fleet.targets.len() > 1,
+                )
+            } else if noun == "profile" {
+                target.profile_info(access)
             } else if let Some(value) = target.latest(noun) {
                 value
             } else if noun == "diagnostics" {
@@ -234,7 +241,7 @@ impl ViscaServer {
             Some("Inspect one camera and report evidence for a property without making changes."),
             Some(vec![
                 camera.clone(),
-                PromptArgument::new("noun").with_description("Control group for the property"),
+                PromptArgument::new("group").with_description("Control group for the property"),
                 PromptArgument::new("property")
                     .with_description("An unindexed property from visca_capabilities"),
             ]),
@@ -262,7 +269,7 @@ impl ViscaServer {
                         || if shot {
                             key == "position"
                         } else {
-                            key == "noun" || key == "property"
+                            key == "group" || key == "property"
                         })
             })
         {
@@ -279,8 +286,8 @@ impl ViscaServer {
             zoom()
                 .ok_or_else(|| invalid("This camera has no zoom position inquiry"))?
                 .into()
-        } else if args.contains_key("noun") || args.contains_key("property") {
-            let pair = (text(&args, "noun")?, text(&args, "property")?);
+        } else if args.contains_key("group") || args.contains_key("property") {
+            let pair = (text(&args, "group")?, text(&args, "property")?);
             Some(
                 target
                     .automatic()
@@ -373,16 +380,16 @@ impl ViscaServer {
                 continue;
             }
             match req.argument.name.as_str() {
-                "noun" if resource => {
+                "group" if resource => {
                     values.extend(target.nouns(access).into_iter().map(str::to_owned))
                 }
-                "noun" if prompt == Some(PREFLIGHT) => {
+                "group" if prompt == Some(PREFLIGHT) => {
                     values.extend(target.automatic().map(|p| p.names().0.to_owned()))
                 }
                 "property" if prompt == Some(PREFLIGHT) => values.extend(
                     target
                         .automatic()
-                        .filter(|p| context("noun").is_none_or(|v| v == p.names().0))
+                        .filter(|p| context("group").is_none_or(|v| v == p.names().0))
                         .map(|p| p.names().1.to_owned()),
                 ),
                 "position" if prompt == Some(SHOT) => {

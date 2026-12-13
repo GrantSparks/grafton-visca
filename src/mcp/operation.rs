@@ -21,7 +21,7 @@ use super::{
     approval::Scope,
     catalog::{invalid, Job, Row},
     discovery::axes,
-    events, lock,
+    events, guidance, lock,
     read::{millis, text, DEFAULT_TIMEOUT},
     result,
     session::Live,
@@ -70,6 +70,7 @@ struct Tracked {
     generation: Uuid,
     expires: Instant,
     row: &'static Row,
+    requested: Object,
     id: OperationId,
     handle: AsyncMutex<Handle>,
     applied: AtomicBool,
@@ -300,6 +301,7 @@ impl Tracked {
             .expires
             .saturating_duration_since(Instant::now())
             .as_millis());
+        guidance::continue_observing(target, &mut value, wait);
         value
     }
 }
@@ -324,7 +326,7 @@ impl ViscaServer {
                 invalid("Unknown, expired or inaccessible operation. Check the camera, session and caller")
             })?;
         let value = op.observe(ctx, target, reference, args, cancel, None).await;
-        Ok(result::command(target, op.row, value))
+        Ok(result::command(target, op.row, &op.requested, value))
     }
 
     pub(super) async fn write(
@@ -361,6 +363,7 @@ impl ViscaServer {
                         target.failed(live.generation, &error);
                         let mut value = result::failure(&error);
                         value["admitted"] = json!(true);
+                        value["applied"] = json!(false);
                         value
                     }
                 });
@@ -390,6 +393,7 @@ impl ViscaServer {
             generation: live.generation,
             expires: Instant::now() + TTL,
             row,
+            requested: guidance::requested(args),
             id: handle.id(),
             handle: AsyncMutex::new(handle),
             applied: AtomicBool::new(false),

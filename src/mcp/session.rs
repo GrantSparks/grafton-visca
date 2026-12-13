@@ -104,7 +104,7 @@ impl Target {
                 rows.iter().any(|row| row.cache_key() == Some(*key))
                     && !rows.iter().any(|r| {
                         r.kind == Kind::Read
-                            && r.noun == key.noun_name()
+                            && r.group.name() == key.noun_name()
                             && r.method == key.property_name()
                     })
             })
@@ -138,7 +138,7 @@ impl Target {
         self.rows
             .iter()
             .copied()
-            .find(|r| r.noun == noun && r.method == method)
+            .find(|r| r.group.name() == noun && r.method == method)
     }
 
     pub fn generation(&self) -> Uuid {

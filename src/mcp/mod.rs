@@ -30,12 +30,15 @@
 //! for schemas, permissions, examples, recovery and shutdown.
 
 mod approval;
+mod capabilities;
 mod catalog;
 mod discovery;
 mod drive;
 mod events;
+mod guidance;
 #[cfg(feature = "mcp-http")]
 mod http;
+mod intent;
 mod mount;
 mod operation;
 mod read;
@@ -45,6 +48,7 @@ mod schema;
 mod server;
 mod session;
 mod subscriptions;
+mod tools;
 
 pub use mount::Mounted;
 

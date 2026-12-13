@@ -60,14 +60,14 @@ async fn reconnect_retires_approvals_and_operations_without_replaying_a_write() 
         next.read_to_end(&mut unexpected).await.unwrap();
         assert!(unexpected.is_empty(), "{unexpected:?}");
     });
-    let args = json!({"action":"set_position","position":4096});
-    let first = call(&client, "visca_zoom", args.clone()).await;
+    let args = json!({"position":4096});
+    let first = call(&client, "visca_set_zoom", args.clone()).await;
     assert_eq!(
         call(&other, "visca_read", read("lectern")).await["value"],
         4096
     );
     let pending = approval::challenge(&client).await;
-    let lost = error(&client, "visca_zoom", args).await;
+    let lost = error(&client, "visca_set_zoom", args).await;
     assert_eq!(lost["admitted"], true);
     assert_eq!(
         call(&client, "visca_cameras", json!({})).await["cameras"][0]["status"],
