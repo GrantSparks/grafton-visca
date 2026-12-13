@@ -3,7 +3,7 @@
 #[cfg(feature = "mcp")]
 mod drive;
 #[cfg(feature = "mcp")]
-pub(crate) use drive::DriveGuard;
+pub(crate) use drive::DriveStop;
 
 #[cfg(all(test, any(feature = "runtime-tokio", feature = "runtime-smol")))]
 use super::TransmissionMeta;

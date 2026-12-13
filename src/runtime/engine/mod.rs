@@ -13,6 +13,10 @@ mod stream;
 mod stream_ledger;
 pub(crate) use lifecycle::*;
 mod drive;
+#[cfg(feature = "mcp")]
+mod motion_writes;
+#[cfg(feature = "mcp")]
+pub(crate) use motion_writes::{MotionWrite, MotionWrites};
 mod types;
 
 use correlation::{CorrelationMode, CorrelationRef, CorrelationState};
@@ -624,6 +628,8 @@ pub(crate) struct ProtocolEngine {
 
 #[derive(Debug)]
 pub(crate) struct EngineCore {
+    #[cfg(feature = "mcp")]
+    pub(crate) motion_writes: MotionWrites,
     policy: ProtocolPolicy,
     targets: PerTarget<TargetState>,
     entries: EntryTable,
@@ -693,6 +699,8 @@ impl ProtocolEngine {
         Ok(Self {
             correlation,
             core: EngineCore {
+                #[cfg(feature = "mcp")]
+                motion_writes: MotionWrites::default(),
                 policy,
                 targets: PerTarget::from_fn(|target| TargetState {
                     policy: targets[target],
@@ -966,18 +974,26 @@ impl ProtocolEngine {
         now: Instant,
     ) -> Option<Vec<Effect>> {
         let mut effects = Vec::new();
-        self.expire_unwritten_halt_into(request, transmission, now, &mut effects)
+        self.expire_unwritten_motion_into(request, transmission, now, false, &mut effects)
             .then_some(effects)
     }
 
-    pub(crate) fn expire_unwritten_halt_into(
+    pub(crate) fn expire_unwritten_motion_into(
         &mut self,
         request: RequestId,
         transmission: TransmissionId,
         now: Instant,
+        drive_disarmed: bool,
         effects: &mut Vec<Effect>,
     ) -> bool {
-        EngineMethods::expire_unwritten_halt_into(self, request, transmission, now, effects)
+        EngineMethods::expire_unwritten_motion_into(
+            self,
+            request,
+            transmission,
+            now,
+            drive_disarmed,
+            effects,
+        )
     }
 
     pub(crate) fn raw_correlation_releases_due(&self, now: Instant) -> RawCorrelationReleaseSet {
@@ -1482,25 +1498,28 @@ trait EngineMethods: EngineAccess {
         self.finish_decision(now, effects)
     }
 
-    /// A staged write is still unsent. Expire an overdue halt STOP here,
+    /// A staged write is still unsent. Expire a timed drive or halt STOP here,
     /// without fabricating a transport failure or poisoning a healthy stream.
-    fn expire_unwritten_halt_into(
+    fn expire_unwritten_motion_into(
         &mut self,
         request: RequestId,
         transmission: TransmissionId,
         now: Instant,
+        drive_disarmed: bool,
         sink: &mut Vec<Effect>,
     ) -> bool {
-        let expired = self.expire_unwritten_halt_inner(request, transmission, now, sink);
+        let expired =
+            self.expire_unwritten_motion_inner(request, transmission, now, drive_disarmed, sink);
         self.debug_assert_invariants();
         expired
     }
 
-    fn expire_unwritten_halt_inner(
+    fn expire_unwritten_motion_inner(
         &mut self,
         request: RequestId,
         transmission: TransmissionId,
         now: Instant,
+        drive_disarmed: bool,
         sink: &mut Vec<Effect>,
     ) -> bool {
         let Some(owner) = self.transmission_owner(request, transmission) else {
@@ -1514,11 +1533,12 @@ trait EngineMethods: EngineAccess {
             sink.push(Effect::Ignored(IgnoreReason::StaleTransmission));
             return true;
         };
-        if entry
-            .request
-            .context()
-            .dispatch_deadline
-            .is_none_or(|deadline| now < deadline)
+        if !drive_disarmed
+            && entry
+                .request
+                .context()
+                .dispatch_deadline
+                .is_none_or(|deadline| now < deadline)
         {
             return false;
         }
@@ -4268,6 +4288,8 @@ trait EngineMethods: EngineAccess {
             )
         }) {
             self.targets[target].drive.retire(id, possibly_applied);
+            #[cfg(feature = "mcp")]
+            self.motion_writes.end_attempt(id, possibly_applied);
         }
         self.retire_answers(id, now, effects);
         self.release_attempt_ownership(id);
@@ -5057,9 +5079,10 @@ trait EngineMethods: EngineAccess {
         let outcome = outcome.for_request(&entry.request);
         let context = entry.request.context();
         let target = context.target;
-        self.targets[target]
-            .drive
-            .retire(id, entry.current_attempt_may_have_effect(evidence));
+        let possible = entry.current_attempt_may_have_effect(evidence);
+        self.targets[target].drive.retire(id, possible);
+        #[cfg(feature = "mcp")]
+        self.motion_writes.end_attempt(id, possible);
         if self.targets[target]
             .pan_tilt_drive_cancel_interval(context)
             .is_some()

@@ -312,9 +312,9 @@ pub(super) fn output_schema(name: &str, forms: &[(&Form, &str)]) -> Object {
                         statuses.push("admitted");
                     }
                     if drive {
-                        properties["stop_reason"] =
-                            json!({"enum":["expired","drive_failed","abandoned","shutdown"]});
+                        properties["stop_reason"] = json!({"enum":["expired","drive_failed","abandoned","shutdown","superseded","not_started"]});
                         properties["duration_ms"] = json!({"type":"integer","minimum":1});
+                        properties["replacement_unconfirmed"] = json!({"type":"boolean"});
                         statuses.extend(["completed", "partial_failure", "unconfirmed"]);
                     }
                 }

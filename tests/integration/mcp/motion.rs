@@ -423,3 +423,233 @@ async fn sony_drives_use_the_matching_high_resolution_stop_and_button_release() 
     server.shutdown().await.unwrap();
     session.close().await.unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn rejected_replacement_preserves_the_timed_zoom_stop() {
+    let fake = FakeCamera::new(|frame, reply| {
+        if frame == SET_ZOOM {
+            reply.reply([0x90, 0x60, 0x41, 0xff]);
+        } else {
+            reply.reply([0x90, 0x41, 0xff]).reply([0x90, 0x51, 0xff]);
+        }
+    });
+    let session = session(&fake).await;
+    let server = server(&session);
+    let client = connect(server.clone(), Operator::default(), true).await;
+    let mut drive_call = Box::pin(result(&client, MOVE, drive(1000)));
+    tokio::select! {
+        _ = sent(&fake, 1) => {},
+        _ = &mut drive_call => panic!("drive returned before expiry"),
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let rejected = error(&client, MOVE, set("applied")).await;
+    assert_eq!(rejected["error"]["kind"], "not_executable");
+    let outcome = drive_call.await.structured_content.unwrap();
+    server.shutdown().await.unwrap();
+    session.close().await.unwrap();
+    let frames = fake.writes();
+    assert_eq!(frames[0], ZOOM_TELE);
+    assert_eq!(frames.last().unwrap(), ZOOM_STOP, "{outcome}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn rejected_or_cancelled_host_move_keeps_the_original_stop_deadline() {
+    for cancel in [false, true] {
+        let fake = FakeCamera::new(|frame, reply| match frame {
+            SET_ZOOM => {
+                reply.reply([0x90, 0x60, 0x41, 0xff]);
+            }
+            ZOOM_TELE | ZOOM_STOP => {
+                reply.reply([0x90, 0x41, 0xff]).reply([0x90, 0x51, 0xff]);
+            }
+            _ => panic!("unexpected frame {frame:?}"),
+        });
+        let mut config = SessionConfig::from_compile_time::<PtzOpticsG2>().unwrap();
+        if cancel {
+            config = config.with_tuning(
+                grafton_visca::config::OperationalTuning::new()
+                    .with_command_spacing(Duration::from_millis(500)),
+            );
+        }
+        let session = Session::open(
+            fake.async_wire(),
+            &config,
+            TokioExecutor::from_current().unwrap(),
+        )
+        .await
+        .unwrap();
+        let server = server(&session);
+        let client = connect(server.clone(), Operator::default(), true).await;
+        let mut first = Box::pin(call(&client, MOVE, drive(1500)));
+        tokio::select! {
+            _ = sent(&fake, 1) => {},
+            _ = &mut first => panic!("drive ended before the host move"),
+        }
+        let start = tokio::time::Instant::now();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut next = session
+            .camera::<AnyProfile>(CAMERA)
+            .unwrap()
+            .zoom()
+            .set_position(grafton_visca::types::ZoomPosition::new(4096).unwrap())
+            .await
+            .unwrap();
+        if cancel {
+            assert_eq!(
+                next.cancel().await.unwrap(),
+                grafton_visca::operation::CancellationOutcome::Cancelled
+            );
+            assert_eq!(fake.writes(), [ZOOM_TELE]);
+        } else {
+            assert!(next.applied().await.is_err());
+            assert_eq!(fake.writes()[1], SET_ZOOM);
+        }
+        let result = first.await;
+        assert_eq!(result["stop_reason"], "expired");
+        assert_eq!(result["halt_report"]["zoom"]["status"], "applied");
+        assert!(start.elapsed() >= Duration::from_millis(1450));
+        assert_eq!(fake.writes().last().unwrap(), ZOOM_STOP);
+        server.shutdown().await.unwrap();
+        session.close().await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn ack_alone_does_not_take_over_a_drive_at_expiry() {
+    let fake = FakeCamera::new(|frame, reply| match frame {
+        ZOOM_TELE => {
+            reply.reply([0x90, 0x41, 0xff]).reply([0x90, 0x51, 0xff]);
+        }
+        SET_ZOOM => {
+            reply.reply([0x90, 0x41, 0xff]);
+        }
+        ZOOM_STOP => {
+            reply.reply([0x90, 0x42, 0xff]).reply([0x90, 0x52, 0xff]);
+        }
+        _ => panic!("unexpected frame {frame:?}"),
+    });
+    let camera = session(&fake).await;
+    let service = server(&camera);
+    let client = connect(service.clone(), Operator::default(), false).await;
+    let mut drive_call = Box::pin(call(&client, MOVE, drive(500)));
+    tokio::select! {
+        _ = sent(&fake, 1) => {},
+        _ = &mut drive_call => panic!("drive ended before the second move"),
+    }
+    call(&client, MOVE, set("admitted")).await;
+    let drive = drive_call.await;
+    assert_eq!(drive["replacement_unconfirmed"], true, "{drive}");
+    assert_eq!(drive["halt_report"]["zoom"]["status"], "applied");
+    assert_eq!(drive["rest"], "unverified");
+    assert_eq!(fake.writes(), [ZOOM_TELE, SET_ZOOM, ZOOM_STOP]);
+    service.shutdown().await.unwrap();
+    camera.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_timed_drive_takes_over_only_after_application() {
+    const WIDE: &[u8] = &[0x81, 1, 4, 7, 3, 0xff];
+    for reject in [false, true] {
+        let fake = FakeCamera::new(move |frame, reply| {
+            if frame == WIDE && reject {
+                reply.reply([0x90, 0x60, 0x41, 0xff]);
+            } else {
+                reply.reply([0x90, 0x41, 0xff]).reply([0x90, 0x51, 0xff]);
+            }
+        });
+        let camera = session(&fake).await;
+        let service = server(&camera);
+        let client = connect(service.clone(), Operator::default(), false).await;
+        let other = connect(service.clone(), Operator::default(), true).await;
+        let mut first = Box::pin(result(&client, MOVE, drive(1000)));
+        tokio::select! {
+            _ = sent(&fake, 1) => {},
+            _ = &mut first => panic!("drive ended before the second drive"),
+        }
+        let start = tokio::time::Instant::now();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let second = result(&other, MOVE, json!({"action":"wide","duration_ms":2000}))
+            .await
+            .structured_content
+            .unwrap();
+        let first = first.await.structured_content.unwrap();
+        if reject {
+            assert_eq!(second["stop_reason"], "not_started", "{second}");
+            assert_eq!(first["stop_reason"], "expired");
+            assert!(start.elapsed() >= Duration::from_millis(950));
+            assert!(start.elapsed() < Duration::from_millis(1500));
+        } else {
+            assert_eq!(first["stop_reason"], "superseded");
+            assert_eq!(second["stop_reason"], "expired");
+            assert!(start.elapsed() >= Duration::from_millis(2050));
+        }
+        let frames = fake.writes();
+        assert_eq!(frames[0], ZOOM_TELE);
+        assert_eq!(frames[1], WIDE);
+        assert!(frames[1..frames.len() - 1].iter().all(|f| f == WIDE));
+        assert_eq!(frames.last().unwrap(), ZOOM_STOP);
+        service.shutdown().await.unwrap();
+        camera.close().await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_drive_cannot_start_after_expiry_or_interrupt_an_earlier_drive() {
+    let fake = FakeCamera::acking(1);
+    let config = SessionConfig::from_compile_time::<PtzOpticsG2>()
+        .unwrap()
+        .with_tuning(
+            grafton_visca::config::OperationalTuning::new()
+                .with_command_spacing(Duration::from_secs(1)),
+        );
+    let camera = Session::open(
+        fake.async_wire(),
+        &config,
+        TokioExecutor::from_current().unwrap(),
+    )
+    .await
+    .unwrap();
+    let service = server(&camera);
+    let client = connect(service.clone(), Operator::default(), true).await;
+    let mut first = Box::pin(call(&client, MOVE, drive(2000)));
+    tokio::select! {
+        _ = sent(&fake, 1) => {},
+        _ = &mut first => panic!("drive ended early"),
+    }
+    let second = error(&client, MOVE, drive(150)).await;
+    assert_eq!(second["stop_reason"], "not_started");
+    assert_eq!(first.await["stop_reason"], "expired");
+    tokio::time::advance(Duration::from_secs(3)).await;
+    assert_eq!(fake.writes(), [ZOOM_TELE, ZOOM_STOP]);
+    service.shutdown().await.unwrap();
+    camera.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_reports_a_failed_drive_stop_even_when_the_client_disappears() {
+    let fake = FakeCamera::new(|frame, reply| match frame {
+        ZOOM_TELE => {
+            reply.reply([0x90, 0x41, 0xff]).reply([0x90, 0x51, 0xff]);
+        }
+        ZOOM_STOP => {
+            reply.reply([0x90, 0x60, 0x41, 0xff]);
+        }
+        _ => panic!("unexpected frame {frame:?}"),
+    });
+    let camera = session(&fake).await;
+    let service = server(&camera);
+    let client = connect(service.clone(), Operator::default(), true).await;
+    let mut drive_call = Box::pin(client.call_tool(request(MOVE, drive(3000))));
+    tokio::select! {
+        _ = sent(&fake, 1) => {},
+        _ = &mut drive_call => panic!("drive ended early"),
+    }
+    drop(drive_call);
+    assert!(service.shutdown().await.is_err());
+    assert!(
+        service.shutdown().await.is_err(),
+        "shutdown cannot lose an unresolved failure"
+    );
+    assert_eq!(fake.writes()[1], ZOOM_STOP);
+    camera.close().await.unwrap();
+}

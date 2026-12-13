@@ -12,7 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The optional `mcp` feature adds the read-only-by-default `grafton-visca-mcp`
   stdio server and `mcp::ViscaServer` for embedded rmcp hosts. Share named
   cameras, inspect profile limits, opt into typed control and verify results
-  through tools, resources and prompts. Add `mcp-http` for loopback Streamable
+  through tools, resources and prompts. The session owner retains each timed
+  drive's STOP until a later command on that camera and axis is confirmed.
+  Add `mcp-http` for loopback Streamable
   HTTP or `test-utils` for a simulated rehearsal. See the
   [MCP client guide](docs/mcp.md) (#1158).
 

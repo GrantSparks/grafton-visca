@@ -218,6 +218,11 @@ pub(super) type QueuedAdmission<T, R> = (TerminalObserver<T>, flume::Receiver<Re
 
 #[derive(Debug)]
 pub(crate) enum AdmissionReplySink {
+    #[cfg(feature = "mcp")]
+    Drive {
+        plan: Box<super::drives::DrivePlan>,
+        reply: flume::Sender<Result<Admitted, Error>>,
+    },
     Request(flume::Sender<Result<Admitted, Error>>),
     Operation {
         motion: MotionEffect,
@@ -277,6 +282,8 @@ impl AdmissionReplySink {
     pub(super) fn into_request(self) -> flume::Sender<Result<Admitted, Error>> {
         match self {
             Self::Request(reply) => reply,
+            #[cfg(feature = "mcp")]
+            Self::Drive { .. } => panic!("a plain request admission was expected"),
             Self::Operation { .. } => panic!("a plain request admission was expected"),
         }
     }
@@ -284,6 +291,10 @@ impl AdmissionReplySink {
     fn reject(self, error: Error) {
         match self {
             Self::Request(reply) => {
+                let _ = reply.try_send(Err(error));
+            }
+            #[cfg(feature = "mcp")]
+            Self::Drive { reply, .. } => {
                 let _ = reply.try_send(Err(error));
             }
             Self::Operation { reply, .. } => {
@@ -309,6 +320,8 @@ impl BoundaryReply for AdmissionReplySink {
     fn is_disconnected(&self) -> bool {
         match self {
             Self::Request(sender) => sender.is_disconnected(),
+            #[cfg(feature = "mcp")]
+            Self::Drive { reply, .. } => reply.is_disconnected(),
             Self::Operation { reply: sender, .. } => sender.is_disconnected(),
         }
     }
@@ -396,7 +409,7 @@ enum AdmissionBoundaryClaim {
 pub(super) struct BoundaryClaim {
     validity: AdmissionValidity,
     #[cfg(feature = "mcp")]
-    guard: Option<Box<super::DriveGuard>>,
+    owned: bool,
 }
 
 impl From<AdmissionValidity> for BoundaryClaim {
@@ -404,16 +417,18 @@ impl From<AdmissionValidity> for BoundaryClaim {
         Self {
             validity,
             #[cfg(feature = "mcp")]
-            guard: None,
+            owned: false,
         }
     }
 }
 
 impl BoundaryClaim {
     #[cfg(feature = "mcp")]
-    pub(super) fn with_guard(mut self, guard: Option<super::DriveGuard>) -> Self {
-        self.guard = guard.map(Box::new);
-        self
+    pub(super) fn owned(validity: AdmissionValidity) -> Self {
+        Self {
+            validity,
+            owned: true,
+        }
     }
 
     pub(super) const fn deadline(&self) -> Instant {
@@ -439,16 +454,12 @@ impl BoundaryClaim {
         reply: &impl BoundaryReply,
         now: Instant,
     ) -> Result<crate::runtime::engine::NonZeroDuration, AdmissionRejection> {
-        Self::ensure_observed(reply, Some(self))?;
-        // An expiry is a conditional axis halt. This runs in the serialized
-        // owner turn immediately before the halt fence, so an overlapping
-        // admission (including from a host view) cannot race the check.
         #[cfg(feature = "mcp")]
-        if let Some(guard) = &self.guard {
-            guard.check().map_err(|error| AdmissionRejection {
-                error,
-                record: false,
-            })?;
+        let check_observer = !self.owned;
+        #[cfg(not(feature = "mcp"))]
+        let check_observer = true;
+        if check_observer {
+            Self::ensure_observed(reply, Some(self))?;
         }
         match self.validity.claim_for_admission(now) {
             AdmissionClaim::Claimed { remaining } => Ok(remaining),
@@ -631,6 +642,9 @@ pub(super) enum RetainedBoundary {
 
 #[derive(Debug)]
 pub(super) enum ControlBoundary {
+    /// A drive now needs an immediate STOP. The plan itself carries the flag.
+    #[cfg(feature = "mcp")]
+    DriveChanged,
     /// Internal coalesced wake-up for a handle-side rejection that happened
     /// before an admission boundary existed. It uses the existing bounded
     /// control lane so source arbitration remains unchanged.
@@ -1167,24 +1181,17 @@ impl OwnerHandleCore {
         self.enqueue_with_reply(request.into(), validity, AdmissionReplySink::Request)
     }
 
-    /// A drive needs the same generation stamp as targeted motion for
-    /// conditional STOP, even though it has no settlement observation.
+    /// Transfer the prepared STOP atomically with drive admission.
     #[cfg(feature = "mcp")]
     pub(super) fn enqueue_drive(
         &self,
         request: LaneRequest<CommandOutcome>,
-        motion: MotionEffect,
+        plan: Box<super::drives::DrivePlan>,
         deadline: Instant,
-    ) -> Result<
-        (
-            AdmissionExpiry,
-            QueuedAdmission<CommandOutcome, AdmittedOperation>,
-        ),
-        Error,
-    > {
+    ) -> Result<(AdmissionExpiry, QueuedAdmission<CommandOutcome, Admitted>), Error> {
         let expiry = AdmissionExpiry::new(&request, deadline);
         let queued = self.enqueue_with_reply(request, Some(expiry.validity.clone()), |reply| {
-            AdmissionReplySink::Operation { motion, reply }
+            AdmissionReplySink::Drive { plan, reply }
         })?;
         Ok((expiry, queued))
     }

@@ -249,10 +249,19 @@ Continuous drives require `duration_ms` from 1 through 10000. This includes
 `focus.push_auto_focus_press` and `menu.navigate` when available. Menu
 navigation can move the camera if the on-screen menu is closed.
 
-The duration starts when the server queues the drive. The owner rejects a
-drive whose budget has already expired before admission. The server arranges
-the matching STOP or release on expiry, request abandonment, drive failure
-or orderly shutdown. A newer overlapping move supersedes the old timer.
+The duration starts when the server queues the drive. The session owner
+checks the deadline before admission and each write. It holds the matching
+STOP or release and sends it on expiry, abandonment, uncertain drive
+failure or orderly shutdown. A drive that never reached the camera reports
+`stop_reason: "not_started"` and leaves earlier drives alone.
+
+A later move or STOP on the same camera and axis takes over only after
+confirmed application. This includes commands from the embedding host.
+A rejection or queued cancellation leaves the original deadline in place.
+An ACK alone leaves the later move uncertain. If the deadline arrives
+first, the owner sends STOP and reports `replacement_unconfirmed: true`.
+Check position and motion before issuing another move.
+
 The server uses the owner's urgent halt path even under normal queue
 pressure. `visca_stop_all` bypasses confirmation. Read each of `pan_tilt`,
 `zoom` and `focus` in `halt_report`, including unsupported axes and any

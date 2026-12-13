@@ -6,6 +6,8 @@
 
 mod active_request;
 mod adapter;
+#[cfg(feature = "mcp")]
+mod drives;
 use active_request::{ActiveRequest, RetiredRequest};
 #[cfg(any(feature = "async", feature = "blocking"))]
 mod halt;
@@ -1774,6 +1776,9 @@ pub(crate) struct OwnerState {
     tuning: LiveTuning,
     permits: AdmissionPermitPool,
     active: BTreeMap<RequestId, ActiveRequest>,
+    // At most one confirmed drive per target/axis plus in-flight requests.
+    #[cfg(feature = "mcp")]
+    drives: BTreeMap<RequestId, Box<drives::DrivePlan>>,
     motion: Arc<MotionRegistry>,
     target_cache: Arc<PerTarget<Mutex<TargetStateCache>>>,
     diagnostic_subscribers: BTreeMap<u64, DiagnosticSubscriber>,
@@ -1818,6 +1823,8 @@ impl OwnerState {
             permits,
             active: BTreeMap::new(),
             motion: Arc::new(MotionRegistry::default()),
+            #[cfg(feature = "mcp")]
+            drives: BTreeMap::new(),
             target_cache: Arc::new(PerTarget::from_fn(|_| {
                 Mutex::new(TargetStateCache::default())
             })),
@@ -2000,7 +2007,13 @@ impl OwnerState {
     }
 
     pub(crate) fn next_wake(&self, now: Instant) -> Option<Instant> {
-        self.engine.next_wake(now)
+        let wake = self.engine.next_wake(now);
+        #[cfg(feature = "mcp")]
+        let wake = wake
+            .into_iter()
+            .chain(self.drives.values().map(|p| p.deadline(now)))
+            .min();
+        wake
     }
 
     #[cfg(any(feature = "async", feature = "blocking"))]
@@ -2167,6 +2180,17 @@ impl OwnerState {
         };
         if let Some((target, axes, token)) = written_motion {
             self.motion.possibly_written(target, axes, token);
+            #[cfg(feature = "mcp")]
+            if !self.drives.is_empty() && matches!(staged.kind, Transmission::Request { .. }) {
+                self.engine.motion_writes.record(
+                    staged.request,
+                    super::engine::MotionWrite {
+                        target,
+                        axes,
+                        transmission: staged.transmission,
+                    },
+                );
+            }
         }
         self.observe_write(staged, &result);
         self.engine.handle_turn_into(
@@ -2182,16 +2206,21 @@ impl OwnerState {
         self.buffers.prepend_effects(effects);
     }
 
-    pub(super) fn expire_unwritten_halt_into(
+    pub(super) fn expire_unwritten_motion_into(
         &mut self,
         staged: &StagedWrite,
         now: Instant,
         effects: &mut VecDeque<Effect>,
     ) -> bool {
-        let expired = self.engine.expire_unwritten_halt_into(
+        #[cfg(feature = "mcp")]
+        let disarmed = self.drive_disarmed(staged.request, now);
+        #[cfg(not(feature = "mcp"))]
+        let disarmed = false;
+        let expired = self.engine.expire_unwritten_motion_into(
             staged.request,
             staged.transmission,
             now,
+            disarmed,
             &mut self.buffers.effect_scratch,
         );
         self.buffers.prepend_effects(effects);
@@ -2558,6 +2587,8 @@ impl OwnerState {
                 AppliedEffect::None
             }
             Effect::Terminal { id, outcome } => {
+                #[cfg(feature = "mcp")]
+                self.finish_motion(id, &outcome, delivered_at);
                 let diagnostic = diagnostics::outcome(&outcome);
                 if let Some(active) = self.active.remove(&id) {
                     let RetiredRequest { observer, summary } = active.retire();

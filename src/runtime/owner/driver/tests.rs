@@ -104,6 +104,11 @@ impl Core {
         true
     }
 
+    #[cfg(feature = "mcp")]
+    fn due_drive<D>(&self, _now: Instant, _driver: &mut D) -> Option<OwnerEvent> {
+        None
+    }
+
     fn plan<D>(&mut self, _now: Instant, _driver: &mut D) -> (TurnPlan, &mut State, &()) {
         self.state.trace.borrow_mut().push("plan");
         let event = self.script.pop_front().expect("bounded test script");

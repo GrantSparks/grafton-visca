@@ -13,7 +13,8 @@ use crate::{
     command::semantics::StopCommand,
     completion::AppliedOnly,
     prepared::{self, PreparedOperation},
-    Error, HaltOutcome, HaltReport, Result,
+    runtime::owner::DriveStop,
+    Error, HaltOutcome, Result,
 };
 
 pub(super) struct Drives {
@@ -34,7 +35,7 @@ impl Drives {
     pub async fn drain(&self) -> Result<()> {
         let mut active = self.active.subscribe();
         let _ = active.wait_for(|count| *count == 0).await;
-        lock(&self.failure).take().map_or(Ok(()), Err)
+        lock(&self.failure).clone().map_or(Ok(()), Err)
     }
 }
 
@@ -65,40 +66,51 @@ impl Target {
         if *closing.borrow_and_update() {
             return Err(invalid("Service shutting down"));
         }
-        let owner = live.owner().clone();
         let (mut tx, rx) = oneshot::channel();
-        let expires = owner.deadline_after(duration)?;
-        let (claim, admission) = live.owner().begin_drive(prepared, expires)?;
+        let expires = live.owner().deadline_after(duration)?;
+        let (claim, admission) = live.owner().begin_drive(prepared, halt, expires)?;
         let generation = live.generation;
-        // No await between enqueue and installing cleanup. Withdrawing the
-        // claim rejects an unadmitted drive. After claim, dropping rx instead
-        // triggers an immediate conditional halt.
+        // Keep observing independently of the MCP request. The owner
+        // enforces the deadline even if both tasks disappear.
         tokio::spawn(async move {
-            let (guard, receipt) = match admission.wait().await {
+            let (watch, receipt) = match admission.wait().await {
                 Ok(admitted) => admitted,
                 Err(error) => {
                     let _ = tx.send(Err(error));
                     return;
                 }
             };
-            let mut expire = owner.sleep(expires.saturating_duration_since(owner.now()));
             let wait = receipt.wait();
-            tokio::pin!(wait);
+            let stop = watch.observe();
+            tokio::pin!(wait, stop);
             let mut applied = None;
-            let reason = loop {
+            let mut reason = None;
+            let stopped = loop {
                 tokio::select! {
                     biased;
-                    _ = tx.closed() => break "abandoned",
-                    _ = closing.changed() => break "shutdown",
-                    _ = &mut expire => break "expired",
                     result = &mut wait, if applied.is_none() => {
-                        let failed = result.is_err();
+                        if result.is_err() && reason.is_none() {
+                            reason = Some("drive_failed");
+                            watch.stop();
+                        }
                         applied = Some(result);
-                        if failed { break "drive_failed"; }
+                    }
+                    result = &mut stop => break result,
+                    _ = tx.closed(), if reason.is_none() => {
+                        reason = Some("abandoned");
+                        watch.stop();
+                    }
+                    _ = closing.changed(), if reason.is_none() => {
+                        reason = Some("shutdown");
+                        watch.stop();
                     }
                 }
             };
-            let stopped = owner.halt_guarded(halt, owner.now(), Some(guard)).await;
+            let reason = match stopped {
+                Ok(DriveStop::Superseded(_)) => "superseded",
+                Ok(DriveStop::NoEffect(_)) => "not_started",
+                _ => reason.unwrap_or("expired"),
+            };
             let mut reply = active.0.drive_outcome(generation, stopped, applied);
             reply["stop_reason"] = json!(reason);
             reply["duration_ms"] = json!(duration.as_millis());
@@ -107,14 +119,14 @@ impl Target {
         let result = rx
             .await
             .map_err(|_| invalid("Drive supervisor ended. Send STOP and verify motion"))?;
-        drop(claim);
+        claim.complete();
         result
     }
 
     fn drive_outcome(
         &self,
         generation: uuid::Uuid,
-        stopped: Result<HaltReport>,
+        stopped: Result<DriveStop>,
         applied: Option<Result<()>>,
     ) -> Value {
         let record = |error: &Error| {
@@ -122,18 +134,36 @@ impl Target {
             *lock(&self.drives.failure) = Some(error.clone());
         };
         let mut reply = match stopped {
-            Ok(report) => {
+            Ok(DriveStop::Halt {
+                replacement_unconfirmed,
+                report,
+            }) => {
                 for axis in [&report.pan_tilt, &report.zoom, &report.focus] {
                     if let HaltOutcome::Failed(error) = axis {
                         record(error);
                     }
                 }
-                result::halt(report, true)
-            }
-            Err(error) => {
-                if !matches!(error, Error::SettlementSuperseded { .. }) {
-                    record(&error);
+                let mut value = result::halt(report, true);
+                if replacement_unconfirmed {
+                    value["replacement_unconfirmed"] = json!(true);
+                    value["next_action"] = json!("A later move was unconfirmed when STOP was due. Check motion and current position before continuing.");
                 }
+                value
+            }
+            Ok(DriveStop::Superseded(axes)) => {
+                let mut value = result::failure(&Error::CommandCancelled);
+                value["status"] = json!("superseded");
+                value["axes"] = json!(super::discovery::axes(Some(axes)));
+                value["error"]["message"] = json!(
+                    "A later move or STOP was applied on this axis. The earlier timer was retired."
+                );
+                value["next_action"] =
+                    json!("Check current position and motion. Do not repeat the earlier drive.");
+                value
+            }
+            Ok(DriveStop::NoEffect(error)) => result::failure(&error),
+            Err(error) => {
+                record(&error);
                 result::failure(&error)
             }
         };
@@ -152,7 +182,7 @@ impl Target {
                     for key in ["status", "error", "next_action"] {
                         reply[key] = failure[key].take();
                     }
-                } else {
+                } else if reply["error"] != failure["error"] {
                     // Preserve the STOP outcome and its recovery advice.
                     reply["drive_error"] = failure["error"].take();
                 }

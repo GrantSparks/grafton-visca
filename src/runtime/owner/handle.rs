@@ -230,15 +230,6 @@ macro_rules! owner_handle_methods {
                 prepared: crate::prepared::PreparedHalt,
                 started: std::time::Instant,
             ) -> Result<crate::HaltReport, crate::Error> {
-                self.halt_guarded(prepared, started, #[cfg(feature = "mcp")] None) $($await)*
-            }
-
-            pub(crate) $($async)* fn halt_guarded(
-                &self,
-                prepared: crate::prepared::PreparedHalt,
-                started: std::time::Instant,
-                #[cfg(feature = "mcp")] guard: Option<super::DriveGuard>,
-            ) -> Result<crate::HaltReport, crate::Error> {
                 self.off_worker("halt")?;
                 let deadline = super::receipt::observer_deadline(started, prepared.budget)?;
                 let validity = super::boundary::AdmissionValidity::until(deadline);
@@ -255,8 +246,6 @@ macro_rules! owner_handle_methods {
                 };
                 let (reply, receiver) = flume::bounded(1);
                 let claim = super::boundary::BoundaryClaim::from(validity.clone());
-                #[cfg(feature = "mcp")]
-                let claim = claim.with_guard(guard);
                 let mut boundary = super::boundary::CancellationBoundary::Halt(
                     super::halt::HaltBoundary {
                         prepared,
@@ -285,6 +274,10 @@ macro_rules! owner_handle_methods {
                         self.boundary_reply(&receiver) $($await)* ??
                     }
                 };
+                Ok(self.observe_halt(receipt) $($await)*)
+            }
+
+            $($async)* fn observe_halt(&self, receipt: super::halt::HaltReceipt) -> crate::HaltReport {
                 let mut outcomes = [
                     crate::HaltOutcome::Unsupported,
                     crate::HaltOutcome::Unsupported,
@@ -302,7 +295,7 @@ macro_rules! owner_handle_methods {
                         *outcome = super::halt::outcome(applied);
                     }
                 }
-                Ok(super::halt::report(outcomes))
+                super::halt::report(outcomes)
             }
 
             /// Deliver one cancellation request to the owner and return its
