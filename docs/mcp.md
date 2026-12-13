@@ -289,9 +289,11 @@ STOP or release and sends it on expiry, abandonment, uncertain drive
 failure or orderly shutdown. A drive that never reached the camera reports
 `stop_reason: "not_started"` and leaves earlier drives alone.
 
-A later move or STOP on the same camera and axis takes over only after
-confirmed application. This includes commands from the embedding host.
-A rejection or queued cancellation leaves the original deadline in place.
+A later move or matching STOP on the same camera and axis takes over only
+after confirmed application. This includes commands from the embedding
+host. A manual focus STOP cannot substitute for releasing Push AF. Standard
+and high-resolution zoom also have distinct STOPs. An unrelated STOP,
+rejection or queued cancellation leaves the original deadline in place.
 An ACK alone leaves the later move uncertain. If the deadline arrives
 first, the owner sends STOP and reports `replacement_unconfirmed: true`.
 Check position and motion before issuing another move.

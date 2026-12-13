@@ -2178,18 +2178,21 @@ impl OwnerState {
                 .engine
                 .active_write_motion(staged.request, staged.transmission),
         };
-        if let Some((target, axes, token)) = written_motion {
+        if let Some((target, axes, token, _is_stop)) = written_motion {
             self.motion.possibly_written(target, axes, token);
             #[cfg(feature = "mcp")]
-            if !self.drives.is_empty() && matches!(staged.kind, Transmission::Request { .. }) {
-                self.engine.motion_writes.record(
-                    staged.request,
-                    super::engine::MotionWrite {
-                        target,
-                        axes,
-                        transmission: staged.transmission,
-                    },
-                );
+            if !self.drives.is_empty() {
+                if let Transmission::Request { wire, .. } = &staged.kind {
+                    self.engine.motion_writes.record(
+                        staged.request,
+                        super::engine::MotionWrite {
+                            target,
+                            axes,
+                            transmission: staged.transmission,
+                            stop: _is_stop.then(|| Arc::clone(wire)),
+                        },
+                    );
+                }
             }
         }
         self.observe_write(staged, &result);

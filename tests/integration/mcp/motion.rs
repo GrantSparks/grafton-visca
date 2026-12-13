@@ -663,3 +663,74 @@ async fn shutdown_reports_a_failed_drive_stop_even_when_the_client_disappears() 
     assert_eq!(fake.writes()[1], ZOOM_STOP);
     camera.close().await.unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_different_stop_on_the_same_axis_does_not_retire_the_matching_stop() {
+    let fake = FakeCamera::visca(|_, answer| {
+        answer.reply([0x90, 0x41, 0xff]).reply([0x90, 0x51, 0xff]);
+    });
+    let config = SessionConfig::new(ProfileId::SonyFr7.spec().unwrap());
+    let session = Session::open(
+        fake.async_wire(),
+        &config,
+        TokioExecutor::from_current().unwrap(),
+    )
+    .await
+    .unwrap();
+    let server = ViscaServer::builder()
+        .camera("fr7", session.camera::<AnyProfile>(CAMERA).unwrap())
+        .access(Access::Control)
+        .build()
+        .unwrap();
+    let client = connect(server.clone(), Operator::default(), true).await;
+    let push = &[0x81, 1, 0x7e, 4, 0x58, 1, 0xff][..];
+    let release = &[0x81, 1, 0x7e, 4, 0x58, 0, 0xff][..];
+    let far = &[0x81, 1, 4, 8, 2, 0xff][..];
+    let fine = &[0x81, 1, 0x7e, 4, 0x17, 2, 0, 0, 0, 2, 0xff][..];
+    let fine_stop = &[0x81, 1, 0x7e, 4, 0x17, 0, 0, 0, 0, 0, 0xff][..];
+    for (tool, args, axis, stop, frames) in [
+        (
+            "visca_hold_auto_focus",
+            json!({"duration_ms":800}),
+            "focus",
+            "stop",
+            [push, FOCUS_STOP, release],
+        ),
+        (
+            "visca_drive_focus",
+            json!({"direction":"far","duration_ms":800}),
+            "focus",
+            "push_auto_focus_release",
+            [far, release, FOCUS_STOP],
+        ),
+        (
+            "visca_drive_zoom_high_resolution",
+            json!({"direction":"in","speed":2,"duration_ms":800}),
+            "zoom",
+            "stop",
+            [fine, ZOOM_STOP, fine_stop],
+        ),
+        (
+            DRIVE,
+            drive(800),
+            "zoom",
+            "stop_high_resolution",
+            [ZOOM_TELE, fine_stop, ZOOM_STOP],
+        ),
+    ] {
+        let mut drive = Box::pin(result(&client, tool, args));
+        tokio::select! {
+            _=sent(&fake,1)=>(),
+            _=&mut drive=>panic!("drive ended early"),
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let stopped = call(&client, &format!("visca_{axis}"), json!({"action":stop})).await;
+        assert_eq!(stopped["applied"], true);
+        let observed = drive.await.structured_content.unwrap();
+        assert_eq!(fake.take_payloads(), frames);
+        assert_eq!(observed["stop_reason"], "expired");
+        assert_eq!(observed["halt_report"][axis]["status"], "applied");
+    }
+    server.shutdown().await.unwrap();
+    session.close().await.unwrap();
+}

@@ -400,3 +400,76 @@ async fn pan_tilt_limit_updates_keep_the_same_corner_and_position_across_writes_
     server.shutdown().await.unwrap();
     session.close().await.unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn stop_deadlines_are_independent_per_serial_target_and_axis() {
+    use fake_camera::{FOCUS_STOP, ZOOM_STOP, ZOOM_TELE};
+    let fake = FakeCamera::new(|frame, reply| {
+        let address = if frame[0] == 0x81 { 0x90 } else { 0xa0 };
+        reply
+            .reply([address, 0x41, 0xff])
+            .reply([address, 0x51, 0xff]);
+    });
+    let other = IndividualCameraId::CAMERA_2;
+    let config = SessionConfig::from_compile_time::<PtzOpticsG2>()
+        .unwrap()
+        .with_target(other, ProfileId::PtzOpticsG2)
+        .unwrap();
+    let wire = fake
+        .async_wire()
+        .with_addressing(AddressingMode::Serial)
+        .with_transport_kind(TransportKind::Serial);
+    let session = Session::open(wire, &config, TokioExecutor::from_current().unwrap())
+        .await
+        .unwrap();
+    let server = ViscaServer::builder()
+        .camera("lectern", session.camera::<AnyProfile>(CAMERA).unwrap())
+        .camera("wide", session.camera::<AnyProfile>(other).unwrap())
+        .access(Access::Control)
+        .build()
+        .unwrap();
+    let a = connect(server.clone(), Operator::default(), false).await;
+    let b = connect(server.clone(), Operator::default(), true).await;
+    let mut zoom = Box::pin(call(
+        &a,
+        "visca_drive_zoom",
+        json!({"camera":"lectern","direction":"in","duration_ms":2000}),
+    ));
+    let mut focus = Box::pin(call(
+        &b,
+        "visca_drive_focus",
+        json!({"camera":"lectern","direction":"far","duration_ms":700}),
+    ));
+    let clock = TokioExecutor::from_current().unwrap();
+    tokio::select! {
+        _=fake.wait_for_writes_async(&clock,1)=>{},
+        _=&mut zoom=>panic!("zoom ended early"),
+    }
+    tokio::select! {
+        _=fake.wait_for_writes_async(&clock,2)=>{},
+        _=&mut focus=>panic!("focus ended early"),
+    }
+    let moved = call(
+        &b,
+        "visca_set_zoom",
+        json!({"camera":"wide","position":4096}),
+    )
+    .await;
+    assert_eq!(moved["status"], "applied");
+    assert_eq!(focus.await["halt_report"]["focus"]["status"], "applied");
+    assert_eq!(zoom.await["halt_report"]["zoom"]["status"], "applied");
+    let mut other_move = SET_ZOOM.to_vec();
+    other_move[0] = 0x82;
+    assert_eq!(
+        fake.writes(),
+        [
+            ZOOM_TELE,
+            &[0x81, 1, 4, 8, 2, 0xff],
+            &other_move,
+            FOCUS_STOP,
+            ZOOM_STOP
+        ]
+    );
+    server.shutdown().await.unwrap();
+    session.close().await.unwrap();
+}

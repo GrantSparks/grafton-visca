@@ -770,12 +770,17 @@ impl ProtocolEngine {
         &self,
         request: RequestId,
         transmission: TransmissionId,
-    ) -> Option<(TargetSlot, crate::AffectedAxes, u64)> {
+    ) -> Option<(TargetSlot, crate::AffectedAxes, u64, bool)> {
         let entry = self.entries.get(&request)?;
         let context = entry.request.context();
         let motion = context.motion?;
         entry.active_write(transmission)?;
-        Some((context.target, motion.axes, context.submission_order))
+        Some((
+            context.target,
+            motion.axes,
+            context.submission_order,
+            entry.request.is_stop(),
+        ))
     }
 
     pub(crate) fn offer_alternate_stop(&mut self, id: RequestId, wire: Arc<EncodedMessage>) {

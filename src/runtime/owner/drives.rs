@@ -71,8 +71,24 @@ impl DrivePlan {
         }
     }
 
-    fn latest(&self, id: RequestId, writes: &MotionWrites) -> Option<MotionWrite> {
-        self.written.or_else(|| writes.latest(id))
+    fn latest<'a>(&'a self, id: RequestId, writes: &'a MotionWrites) -> Option<&'a MotionWrite> {
+        self.written.as_ref().or_else(|| writes.latest(id))
+    }
+
+    fn can_replace(&self, write: &MotionWrite) -> bool {
+        if self.halt.target != write.target || !write.axes.contains(self.axis) {
+            return false;
+        }
+        // An ordinary focus STOP cannot release a held Push AF button.
+        // Likewise a release cannot stop a manual drive. Compare the
+        // actual dispatched STOP, including stop_all's selected encoding.
+        write.stop.as_ref().is_none_or(|sent| {
+            self.halt.requests.iter().flatten().any(|prepared| {
+                prepared
+                    .as_ref()
+                    .is_ok_and(|s| s.request.wire().as_bytes() == sent.as_bytes())
+            })
+        })
     }
 }
 
@@ -106,7 +122,7 @@ impl OwnerState {
                 self.drives.remove(&id);
                 return;
             }
-            plan.written = write;
+            plan.written = write.clone();
             if !applied {
                 plan.expires = now;
             }
@@ -115,7 +131,7 @@ impl OwnerState {
             return;
         };
         self.drives.retain(|other, plan| {
-            if *other == id || plan.halt.target != write.target || !write.axes.contains(plan.axis) {
+            if *other == id || !plan.can_replace(&write) {
                 return true;
             }
             let older = plan
@@ -152,7 +168,9 @@ impl OwnerState {
             let (reply, receipt) = flume::bounded(1);
             let _ = plan.end.try_send(DriveEnd::Stopping {
                 replacement_unconfirmed: plan.replacement_unconfirmed
-                    || self.engine.motion_writes.overlaps_after(write),
+                    || self.engine.motion_writes.active().any(|other| {
+                        other.transmission > write.transmission && plan.can_replace(other)
+                    }),
                 receipt,
             });
             let deadline = match observer_deadline(now, plan.halt.budget) {

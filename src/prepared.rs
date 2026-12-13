@@ -5062,7 +5062,7 @@ pub(crate) fn prepare_drive_halt(
     stop: crate::command::semantics::StopCommand,
 ) -> Result<PreparedHalt> {
     stop.validate(registration.profile())?;
-    let halt = prepare_halt_for(registration, tuning, Some(stop.axes()));
+    let halt = prepare_halt_for(registration, tuning, Some(stop));
     if halt.axes.is_none() {
         return Err(Error::FeatureNotSupported {
             feature: "matching drive STOP",
@@ -5078,7 +5078,7 @@ pub(crate) fn prepare_drive_halt(
 fn prepare_halt_for(
     registration: &crate::TargetRegistration,
     tuning: ValidatedTuning,
-    selected: Option<AffectedAxes>,
+    selected: Option<crate::command::semantics::StopCommand>,
 ) -> PreparedHalt {
     let target = registration.slot();
     let profile = registration.profile();
@@ -5129,16 +5129,21 @@ fn prepare_halt_for(
     let paths = profile.stop_paths();
     let mut axes: Option<AffectedAxes> = None;
     let requests = paths.rows().map(|path| {
-        let path = path.filter(|p| selected.is_none_or(|axes| axes.contains(p.primary.axes())))?;
+        let path = path.filter(|p| selected.is_none_or(|stop| stop.axes() == p.primary.axes()))?;
         let axis = path.primary.axes();
         axes = Some(axes.map_or(axis, |old| old.union(axis)));
-        Some(prepare_stop(path.primary).and_then(|request| {
-            let alternate = path
-                .alternate
-                .map(|stop| prepare_stop(stop).map(|r| Arc::clone(r.wire())))
-                .transpose()?;
-            Ok(PreparedStop { request, alternate })
-        }))
+        // stop_all chooses at dispatch using the latest drive evidence.
+        // A timed drive already knows its exact STOP or button release.
+        Some(
+            prepare_stop(selected.unwrap_or(path.primary)).and_then(|request| {
+                let alternate = path
+                    .alternate
+                    .filter(|_| selected.is_none())
+                    .map(|stop| prepare_stop(stop).map(|r| Arc::clone(r.wire())))
+                    .transpose()?;
+                Ok(PreparedStop { request, alternate })
+            }),
+        )
     });
     PreparedHalt {
         target,

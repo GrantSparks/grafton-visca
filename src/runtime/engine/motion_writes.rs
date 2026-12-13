@@ -1,15 +1,18 @@
 //! Evidence needed while a timed drive is armed. A camera rejection can
 //! erase one attempt, but cannot erase an earlier ambiguous transmission.
 
-use super::{RequestId, TransmissionId};
+use super::{EncodedMessage, RequestId, TransmissionId};
 use crate::{target::TargetSlot, AffectedAxes};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct MotionWrite {
     pub(crate) target: TargetSlot,
     pub(crate) axes: AffectedAxes,
     pub(crate) transmission: TransmissionId,
+    // The concrete STOP is known only after dispatch selects a wire
+    // variant. Keep the existing allocation until the outcome is known.
+    pub(crate) stop: Option<Arc<EncodedMessage>>,
 }
 
 #[derive(Debug, Default)]
@@ -41,19 +44,14 @@ impl MotionWrites {
         attempts.current.or(attempts.prior)
     }
 
-    pub(crate) fn latest(&self, id: RequestId) -> Option<MotionWrite> {
+    pub(crate) fn latest(&self, id: RequestId) -> Option<&MotionWrite> {
         let attempts = self.0.get(&id)?;
-        attempts.current.or(attempts.prior)
+        attempts.current.as_ref().or(attempts.prior.as_ref())
     }
 
-    pub(crate) fn overlaps_after(&self, write: MotionWrite) -> bool {
+    pub(crate) fn active(&self) -> impl Iterator<Item = &MotionWrite> {
         self.0
             .values()
-            .filter_map(|a| a.current.or(a.prior))
-            .any(|other| {
-                other.target == write.target
-                    && other.axes.contains(write.axes)
-                    && other.transmission > write.transmission
-            })
+            .filter_map(|a| a.current.as_ref().or(a.prior.as_ref()))
     }
 }
