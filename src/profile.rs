@@ -514,23 +514,41 @@ pub(crate) enum CoordinateKind {
 }
 
 impl TargetPanTiltCoordinates {
+    // Derive offsets from the raw span before dividing or rounding either
+    // endpoint. Subtracting the displayed angles can change the last unit.
+    fn unit_ranges(self, kind: CoordinateKind) -> Result<[capabilities::CapabilityRange<i32>; 2]> {
+        let span = |range: capabilities::CapabilityRange<i32>| {
+            let span = range.max() - range.min();
+            capabilities::CapabilityRange::new(-span, span)
+        };
+        Ok(match kind {
+            CoordinateKind::Position => [self.pan_units, self.tilt_units],
+            CoordinateKind::Offset => [span(self.pan_units)?, span(self.tilt_units)?],
+        })
+    }
+
+    #[cfg(feature = "mcp")]
+    pub(crate) fn degree_ranges(
+        self,
+        kind: CoordinateKind,
+    ) -> Result<[std::ops::RangeInclusive<f32>; 2]> {
+        let [pan, tilt] = self.unit_ranges(kind)?;
+        Ok([
+            self.nominal_range(self.conversion.pan_degrees_to_units, pan),
+            self.nominal_range(self.conversion.tilt_degrees_to_units, tilt),
+        ])
+    }
+
     /// Converts a physical position or offset through the registered target's ranges.
     pub(crate) fn checked_units(
-        mut self,
+        self,
         position: crate::types::PanTiltPosition,
         kind: CoordinateKind,
     ) -> Result<crate::camera::PanTiltUnits> {
+        let [pan, tilt] = self.unit_ranges(kind)?;
         let names = match kind {
             CoordinateKind::Position => ["pan position", "tilt position"],
-            CoordinateKind::Offset => {
-                let span = |range: capabilities::CapabilityRange<i32>| {
-                    let span = range.max() - range.min();
-                    capabilities::CapabilityRange::<i32>::new(-span, span)
-                };
-                self.pan_units = span(self.pan_units)?;
-                self.tilt_units = span(self.tilt_units)?;
-                ["pan offset", "tilt offset"]
-            }
+            CoordinateKind::Offset => ["pan offset", "tilt offset"],
         };
         let convert =
             |parameter, degrees: f32, scale: f32, units: capabilities::CapabilityRange<i32>| {
@@ -563,13 +581,13 @@ impl TargetPanTiltCoordinates {
                 names[0],
                 position.pan.value(),
                 self.conversion.pan_degrees_to_units,
-                self.pan_units,
+                pan,
             )?,
             convert(
                 names[1],
                 position.tilt.value(),
                 self.conversion.tilt_degrees_to_units,
-                self.tilt_units,
+                tilt,
             )?,
         ))
     }

@@ -348,6 +348,45 @@ async fn indexed_values_and_combined_image_state_use_the_public_property_shapes(
 }
 
 #[tokio::test(start_paused = true)]
+async fn g2_pan_tilt_discovery_moves_and_readbacks_share_the_calibrated_axes() {
+    // Raw endpoints retain the original signed words +2448 and -432.
+    const MOVE: &[u8] = &[0x81, 1, 6, 2, 1, 1, 0, 9, 9, 0, 15, 14, 5, 0, 0xff];
+    const READ: &[u8] = &[0x81, 9, 6, 0x12, 0xff];
+    let fake = FakeCamera::new(|frame, reply| match frame {
+        MOVE => {
+            reply.reply([0x90, 0x41, 0xff]).reply([0x90, 0x51, 0xff]);
+        }
+        READ => {
+            reply.reply([0x90, 0x50, 0, 9, 9, 0, 15, 14, 5, 0, 0xff]);
+        }
+        other => panic!("unexpected frame {other:?}"),
+    });
+    let session = session(&fake).await;
+    let server = server(&session);
+    let client = connect(server.clone(), Operator::default(), true).await;
+    let caps = call(&client, "visca_capabilities", json!({"group":"pan_tilt"})).await;
+    let action = &caps["actions"]["set_position"];
+    let axes = &action["input_schema"]["properties"]["position"]["properties"];
+    let position = json!({"pan":axes["pan"]["maximum"],"tilt":axes["tilt"]["minimum"]});
+    assert_eq!(
+        position,
+        json!({"pan":2448.0_f32/14.2,"tilt":-432.0_f32/15.5})
+    );
+    let tool = action["tool"].as_str().unwrap();
+    let args = |position: Value| json!({"position":position,"speed":{"level":"slowest"}});
+    error(&client, tool, args(json!({"pan":0,"tilt":90}))).await;
+    assert!(fake.writes().is_empty());
+    let moved = call(&client, tool, args(position.clone())).await;
+    let read = follow(&client, &moved["next_call"]).await;
+    assert_eq!(read["unit"], "degrees");
+    assert_eq!(read["value"], position);
+    assert!(read.get("write_warning").is_none());
+    assert_eq!(fake.writes(), [MOVE, READ]);
+    server.shutdown().await.unwrap();
+    session.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn pan_tilt_limit_updates_keep_the_same_corner_and_position_across_writes_and_cache() {
     let fake = FakeCamera::acking(1);
     let session = session(&fake).await;

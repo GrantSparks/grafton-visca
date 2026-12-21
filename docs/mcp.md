@@ -223,6 +223,13 @@ Prompt arguments are strings.
 | Durations | Whole milliseconds. This includes `separate_duration`, whose schema specifies its step size. |
 | White balance temperature | Kelvin. Modes, steps, gains, shutter codes and other camera-specific values follow their individual schemas, including excluded codes. |
 
+Use the `pan_tilt` group's `set_position` schema for absolute targets and
+its `offset` schema for relative moves. Each axis uses the selected
+profile's scale and endpoint rounding. For example, the [G2 profiles](camera_profile_support.md#ptzoptics-g2-pan-and-tilt-calibration)
+accept 172° pan, while 90° tilt exceeds their range. A relative move
+can span the full travel between endpoints. Check the starting position
+before moving and verify the result with a fresh inquiry.
+
 A successful inquiry returns `source: "inquiry"`, `status: "fresh"` and
 a `value`. A readable code can be outside the camera's writable range.
 For example, a G2 zoom decoder can return 24576 while the setter accepts

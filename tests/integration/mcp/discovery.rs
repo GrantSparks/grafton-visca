@@ -262,6 +262,39 @@ async fn profiles_tools_and_examples_are_exact_without_connecting() {
 }
 
 #[tokio::test]
+async fn custom_pan_limits_apply_the_profiles_endpoint_rounding() {
+    let mut profile = json!(ProfileId::PtzOpticsG2.spec().unwrap());
+    profile["capabilities"]["profile_id"] = Value::Null;
+    let geometry = &mut profile["capabilities"]["pan_tilt"]["geometry"];
+    geometry["pan_range"] = json!({"min":-101,"max":99});
+    geometry["coordinates"]["pan_degrees_to_units"] = json!(10.0);
+    geometry["coordinates"]["tilt_degrees_to_units"] = json!(16.0);
+    geometry["endpoint_quantization"] = json!("whole_degrees");
+    let cfg = lazy(serde_json::from_value(profile).unwrap(), "192.0.2.1");
+    let server = ViscaServer::builder()
+        .connection(cfg, [("custom", CAMERA)])
+        .access(Access::Control)
+        .build()
+        .unwrap();
+    let client = connect(server.clone(), Operator::default(), true).await;
+    let caps = call(&client, "visca_capabilities", json!({"group":"pan_tilt"})).await;
+    let fields = |action: &str| &caps["actions"][action]["input_schema"]["properties"];
+    let position = &fields("set_position")["position"];
+    let pan = &position["properties"]["pan"];
+    assert_eq!(pan["minimum"], -10.0);
+    assert_eq!(pan["maximum"], 10.0);
+    assert_eq!(
+        fields("set_limit")["limit"]["properties"]["position"],
+        *position
+    );
+    assert_eq!(
+        fields("offset")["offset"]["properties"]["pan"]["maximum"],
+        20.0
+    );
+    server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn expanding_a_uniform_fleet_only_extends_the_camera_selectors() {
     async fn catalog(count: usize) -> Value {
         let profile = ProfileId::PtzOpticsG2.spec().unwrap();

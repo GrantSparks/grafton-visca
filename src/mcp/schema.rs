@@ -6,6 +6,7 @@ use super::{
 };
 use crate::{
     capabilities::{CapabilityDomain, CapabilityRange, PanTiltWireCodec, TypedSupportSurface},
+    profiles::CoordinateKind,
     TargetRegistration,
 };
 use schemars::{generate::SchemaSettings, JsonSchema};
@@ -71,13 +72,8 @@ fn choices(values: impl Serialize) -> Value {
     shape
 }
 
-fn degrees(bounds: std::ops::RangeInclusive<f32>, relative: bool) -> Value {
+fn degrees(bounds: std::ops::RangeInclusive<f32>) -> Value {
     let (min, max) = bounds.into_inner();
-    let (min, max) = if relative {
-        (min - max, max - min)
-    } else {
-        (min, max)
-    };
     json!({"type":"number","minimum":min,"maximum":max,"x-unit":"degrees"})
 }
 
@@ -130,10 +126,17 @@ pub(super) fn narrow(reg: &TargetRegistration, row: &Row, key: &str, mut shape: 
             if let Some(pt) = &c.pan_tilt {
                 match key {
                     "position" | "offset" => {
-                        if let (Some(g), Some(tilt)) = (pt.geometry, reg.tilt_range_degrees()) {
-                            let pan = g.coordinates.pan_degree_range(&g.pan_range.as_inclusive());
-                            shape["properties"]["pan"] = degrees(pan, key == "offset");
-                            shape["properties"]["tilt"] = degrees(tilt, key == "offset");
+                        let kind = if key == "offset" {
+                            CoordinateKind::Offset
+                        } else {
+                            CoordinateKind::Position
+                        };
+                        if let Ok([pan, tilt]) = reg
+                            .pan_tilt_coordinates()
+                            .and_then(|coords| coords.degree_ranges(kind))
+                        {
+                            shape["properties"]["pan"] = degrees(pan);
+                            shape["properties"]["tilt"] = degrees(tilt);
                         }
                     }
                     "speed" => shape = pan_tilt_speed(pt, row.intent.tool != ToolId::DrivePanTilt),
