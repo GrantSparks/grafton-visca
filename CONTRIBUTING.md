@@ -615,7 +615,7 @@ uploaded diff alongside its source; fix any unintended change before merging.
 
 ## Documentation
 
-For 2.0 work, update the Unreleased section of `CHANGELOG.md` in the same
+Update the Unreleased section of `CHANGELOG.md` in the same
 change as the implementation. The changelog records what changed between
 published versions, and Unreleased states the net change since the last
 published version (the newest `v<version>` tag), not the history of how it was
@@ -769,16 +769,14 @@ pub fn return_home(
 
 Releases use a two-crate prerelease/final publish sequence because the main crate
 depends on the same-version `grafton-visca-macros` package. Follow
-[RELEASING.md](RELEASING.md) for `2.0.0` versioning, changelog
+[RELEASING.md](RELEASING.md) for versioning, changelog
 finalization, validation, tagging, crates.io index verification, and recovery if
 the macro package publishes but the main package does not. Never create a
-release tag from a commit that has not passed the complete 2.0 matrix — public
+release tag from a commit that has not passed the complete matrix — public
 API comparisons included — on a pull request.
 
-`cargo-semver-checks` is not part of that matrix while 2.0 is a release
-candidate. Prerelease API drift is reviewed directly in the generated public API
-diffs, and comparing with 1.x would only re-report the intended major
-break. It returns once 2.0.0 is published.
+Review the generated public API diffs alongside the changelog. Check changes
+to camera behavior and serialized data separately from Rust signatures.
 
 ## Feature Flags
 

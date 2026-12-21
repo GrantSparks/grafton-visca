@@ -7,11 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-21
+
+MCP is opt-in. The default blocking build and Rust 1.98 minimum are unchanged.
+
+**Upgrading PTZOptics G2 installations.** Check saved shots before use.
+The corrected tilt range is approximately −27.87° to +83.61°, so a 90°
+target now fails validation. Camera presets and raw VISCA positions are
+unchanged. See the [migration steps](docs/camera_profile_support.md#ptzoptics-g2-pan-and-tilt-calibration).
+
 ### Added
 
 - The optional `mcp` feature adds the read-only-by-default `grafton-visca-mcp`
-  stdio server and `mcp::ViscaServer` for embedded rmcp hosts. Share named
-  cameras, check an action's limits, plan a shot and opt into typed control
+  stdio server and `mcp::ViscaServer` for embedding in `rmcp` 3.x hosts
+  (3.16 or later). Share named cameras, check an action's limits,
+  plan a shot and opt into typed control
   with optional confirmation. Pan and tilt bounds follow the registered
   profile and mount. Results include verification guidance and
   follow-up calls to resume observation without repeating a move. Add

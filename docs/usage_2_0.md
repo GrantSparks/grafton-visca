@@ -1,4 +1,4 @@
-# 2.0 usage and construction
+# Usage and construction
 
 Use `Camera<P>` when the model is known at compile time or `Camera<AnyProfile>`
 when configuration selects the model. Blocking and async sessions expose the
@@ -26,8 +26,7 @@ same camera controls.
 | Loopback MCP over Streamable HTTP | `mcp-http` (includes `mcp`) |
 | MCP rehearsal without hardware | Add `test-utils` to either MCP feature |
 
-MCP was added after 2.0.0. Use a checkout for the
-[client and embedding guide](mcp.md) until the next release.
+MCP requires 2.1.0 or later. See the [client and embedding guide](mcp.md).
 
 `runtime-tokio` and `runtime-smol` each enable `async`. You can enable both
 and choose a runtime per session. The default `blocking` feature uses native

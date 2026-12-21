@@ -250,11 +250,22 @@ async fn profiles_tools_and_examples_are_exact_without_connecting() {
         .await
         .unwrap();
     assert_eq!(skill.skill.frontmatter.name, "visca-workflow");
-    let text = client
+    let SkillResources::Files(files) = &skill.skill.resources else {
+        panic!("the built-in workflow has a static manifest");
+    };
+    let [file] = files.as_slice() else {
+        panic!("expected a single workflow file");
+    };
+    assert_eq!(&file.uri, uri);
+    let resource = client
         .read_resource(ReadResourceRequestParams::new(uri))
         .await
         .unwrap();
-    assert!(json!(text).to_string().contains("visca_read"));
+    let [ResourceContents::TextResourceContents { text, .. }] = resource.contents.as_slice() else {
+        panic!("expected the workflow as Markdown text");
+    };
+    file.verify(text.as_bytes()).unwrap();
+    assert!(text.contains("visca_read"));
     assert!(timeout(Duration::from_millis(20), listener.accept())
         .await
         .is_err());
