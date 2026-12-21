@@ -295,8 +295,7 @@ pub struct ProfileTimingBuilder {
 ///   outside `i32`, has no unit value.
 /// * units → degrees: `units ÷ scale` in `f32`.
 ///
-/// For example, with the PTZOptics G2 profile's 14.4 units per degree,
-/// `10.05°` is `145` units.
+/// For example, on a PTZOptics G2, `10°` is `142` pan units or `155` tilt units.
 ///
 /// Deserialization rejects a zero or non-finite scale.
 
@@ -3403,16 +3402,21 @@ mod tests {
             words,
             nibbles,
         };
-        let ptzoptics_pan = axis([-170.0, 170.0], [0xF670, 0x0990], 4);
-        let ptzoptics_tilt = axis([-30.0, 90.0], [0xFE50, 0x0510], 4);
+        let g2_pan = axis([-2448.0 / 14.2, 2448.0 / 14.2], [0xF670, 0x0990], 4);
+        let g2_tilt = axis([-432.0 / 15.5, 1296.0 / 15.5], [0xFE50, 0x0510], 4);
         let fr7_pan = axis([-170.0, 170.0], [0x09CA7, 0xF6359], 5);
         // The BRC limits use exact wire words with approximate degree scales.
         let brc300_pan = axis([-35416.0 / 208.0, 35416.0 / 208.0], [0x08A58, 0xF75A8], 5);
         let brc300_tilt = axis([-6250.0 / 208.0, 18749.0 / 208.0], [0xE796, 0x493D], 4);
         let cases = [
-            (ProfileId::PtzOpticsG2, None, ptzoptics_pan, ptzoptics_tilt),
-            (ProfileId::PtzOpticsG3, None, ptzoptics_pan, ptzoptics_tilt),
-            (ProfileId::PtzOptics30x, None, ptzoptics_pan, ptzoptics_tilt),
+            (ProfileId::PtzOpticsG2, None, g2_pan, g2_tilt),
+            (
+                ProfileId::PtzOpticsG3,
+                None,
+                axis([-170.0, 170.0], [0xF670, 0x0990], 4),
+                axis([-30.0, 90.0], [0xFE50, 0x0510], 4),
+            ),
+            (ProfileId::PtzOptics30x, None, g2_pan, g2_tilt),
             (
                 ProfileId::SonyFr7,
                 None,

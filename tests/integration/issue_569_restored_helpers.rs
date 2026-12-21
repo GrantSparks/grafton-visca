@@ -515,8 +515,8 @@ fn typed_cameras_expose_their_runtime_capability_inventory() {
 fn typed_cache_getters_decode_pan_tilt_limit_updates() {
     let fake = FakeCamera::visca(|request, answer| {
         if request == [0x81, 0x09, 0x06, 0x12, 0xFF] {
-            // The upper-right limit below writes pan 0x0510 and tilt 0x01B0.
-            answer.reply(frames::inquiry_reply(&[0, 5, 1, 0, 0, 1, 0xB, 0]));
+            // The upper-right limit below writes pan 0x04FE and tilt 0x01D1.
+            answer.reply(frames::inquiry_reply(&[0, 4, 0xF, 0xE, 0, 1, 0xD, 1]));
         } else {
             answer.reply(frames::ack(1)).reply(frames::complete(1));
         }
@@ -567,7 +567,7 @@ fn typed_cache_getters_decode_pan_tilt_limit_updates() {
     assert_eq!(
         fake.take_only_payload(),
         [
-            0x81, 0x01, 0x06, 0x07, 0x00, 0x01, 0x00, 0x05, 0x01, 0x00, 0x00, 0x01, 0x0B, 0x00,
+            0x81, 0x01, 0x06, 0x07, 0x00, 0x01, 0x00, 0x04, 0x0F, 0x0E, 0x00, 0x01, 0x0D, 0x01,
             0xFF,
         ]
     );

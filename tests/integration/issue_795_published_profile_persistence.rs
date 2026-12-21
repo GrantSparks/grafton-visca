@@ -1,5 +1,4 @@
-//! Persisted built-in `ProfileSpec` JSON from the last published release,
-//! 2.0.0-rc.2.
+//! Persisted built-in `ProfileSpec` JSON from earlier releases.
 //!
 //! The fixtures in `tests/fixtures/issue_795_rc2_profile_specs/` are the exact
 //! `serde_json` output of `ProfileSpec::from_compile_time::<P>()` at tag
@@ -97,6 +96,20 @@ fn every_rc2_built_in_spec_is_refused_with_a_regeneration_instruction() {
                 || error.contains("unknown variant"),
             "{error}"
         );
+        assert_regeneration_instruction(&error);
+    }
+}
+
+#[test]
+fn g2_specs_with_the_2_0_0_scales_require_regeneration() {
+    for id in [ProfileId::PtzOpticsG2, ProfileId::PtzOptics30x] {
+        let spec = id.spec().expect("G2 profile");
+        let mut stored = serde_json::to_value(&spec).expect("serialize");
+        let coordinates = &mut stored["capabilities"]["pan_tilt"]["geometry"]["coordinates"];
+        coordinates["pan_degrees_to_units"] = 14.4.into();
+        coordinates["tilt_degrees_to_units"] = 14.4.into();
+        let error = refusal(&stored.to_string());
+        assert!(error.contains("built-in identity"), "{error}");
         assert_regeneration_instruction(&error);
     }
 }

@@ -4451,8 +4451,8 @@ mod tests {
         assert_eq!(
             prepared.wire.as_bytes(),
             encoded(&PanTilt::AbsolutePosition {
-                pan: 0x0288_u16 as i16,
-                tilt: 0xff28_u16 as i16,
+                pan: 639,
+                tilt: -233,
                 pan_speed,
                 tilt_speed,
             })

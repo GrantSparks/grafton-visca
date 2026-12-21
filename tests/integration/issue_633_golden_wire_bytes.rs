@@ -210,10 +210,9 @@ fn pan_tilt_stop_home_and_reset_match_golden_frames() {
 
 /// Absolute and relative pan/tilt positioning, pinned to absolute frames.
 ///
-/// The fixture assumptions below fix the profile conversion so the golden
-/// frames stay hand-derivable: 10 deg pan and -5 deg tilt at 14.4 units per
-/// degree are +144 and -72 camera units, which a signed-centered profile puts
-/// on the wire as `0x0090` and `0xFFB8`. Transposing the pan and tilt u16
+/// G2 uses 14.2 pan units and 15.5 tilt units per degree (#1160).
+/// At +10° and -5° the signed words are +142 (`0x008E`) and -78 (`0xFFB2`).
+/// The tilt rounds away from zero at -77.5. Transposing the pan and tilt u16
 /// pushes in the encoder, or the pan and tilt speed pushes, fails this test.
 #[test]
 fn absolute_and_relative_pan_tilt_positions_match_golden_frames() {
@@ -224,14 +223,8 @@ fn absolute_and_relative_pan_tilt_positions_match_golden_frames() {
     let conversion = profile
         .pan_tilt_coordinates()
         .expect("PtzOptics G2 declares a pan/tilt coordinate conversion");
-    assert!(
-        (conversion.pan_degrees_to_units() - 14.4).abs() < f32::EPSILON,
-        "fixture assumption: 14.4 pan units per degree"
-    );
-    assert!(
-        (conversion.tilt_degrees_to_units() - 14.4).abs() < f32::EPSILON,
-        "fixture assumption: 14.4 tilt units per degree"
-    );
+    assert_eq!(conversion.pan_degrees_to_units(), 14.2);
+    assert_eq!(conversion.tilt_degrees_to_units(), 15.5);
     assert_eq!(
         conversion.coordinate_system(),
         grafton_visca::capabilities::CoordinateSystem::SignedCentered,
@@ -252,7 +245,7 @@ fn absolute_and_relative_pan_tilt_positions_match_golden_frames() {
         "absolute pan/tilt",
         &registration,
         &absolute,
-        patterns::pan_tilt::ABSOLUTE_PAN_144_TILT_NEG_72,
+        patterns::pan_tilt::ABSOLUTE_PAN_142_TILT_NEG_78,
     );
 
     let relative = grafton_visca::command::pan_tilt::Relative::new(
@@ -269,7 +262,7 @@ fn absolute_and_relative_pan_tilt_positions_match_golden_frames() {
         "relative pan/tilt",
         &registration,
         &relative,
-        patterns::pan_tilt::RELATIVE_PAN_144_TILT_NEG_72,
+        patterns::pan_tilt::RELATIVE_PAN_142_TILT_NEG_78,
     );
 }
 
@@ -296,7 +289,7 @@ fn g2_relative_negative_45_degrees_matches_the_signed_offset_literal() {
         "G2 relative (0, -45)",
         &target,
         &relative,
-        &[0x81, 1, 6, 3, 9, 7, 0, 0, 0, 0, 15, 13, 7, 8, 0xff],
+        &[0x81, 1, 6, 3, 9, 7, 0, 0, 0, 0, 15, 13, 4, 6, 0xff],
     );
     assert!(matches!(
         target.encode(
@@ -335,7 +328,7 @@ fn standard_visca_pan_tilt_limit_corners_match_golden_frames() {
             PanTiltLimitCorner::DownLeft,
             "Standard VISCA down-left limit",
             &[
-                0x81, 0x01, 0x06, 0x07, 0x00, 0x00, 0x00, 0x00, 0x09, 0x00, 0x0F, 0x0F, 0x0B, 0x08,
+                0x81, 0x01, 0x06, 0x07, 0x00, 0x00, 0x00, 0x00, 0x08, 0x0E, 0x0F, 0x0F, 0x0B, 0x02,
                 0xFF,
             ][..],
             &[
@@ -347,7 +340,7 @@ fn standard_visca_pan_tilt_limit_corners_match_golden_frames() {
             PanTiltLimitCorner::UpRight,
             "Standard VISCA up-right limit",
             &[
-                0x81, 0x01, 0x06, 0x07, 0x00, 0x01, 0x00, 0x00, 0x09, 0x00, 0x0F, 0x0F, 0x0B, 0x08,
+                0x81, 0x01, 0x06, 0x07, 0x00, 0x01, 0x00, 0x00, 0x08, 0x0E, 0x0F, 0x0F, 0x0B, 0x02,
                 0xFF,
             ][..],
             &[
@@ -530,7 +523,7 @@ fn sony_brc300_profile_uses_documented_position_and_limit_frames() {
 /// palindromic position pair cannot silently weaken the pin.
 #[test]
 fn absolute_pan_tilt_golden_frame_distinguishes_the_two_axes() {
-    let frame = patterns::pan_tilt::ABSOLUTE_PAN_144_TILT_NEG_72;
+    let frame = patterns::pan_tilt::ABSOLUTE_PAN_142_TILT_NEG_78;
     let pan_nibbles = &frame[6..10];
     let tilt_nibbles = &frame[10..14];
     assert_ne!(

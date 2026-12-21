@@ -779,6 +779,37 @@ digital maxima against `ZoomPosition`, gain grants against their declared gain
 range, and preset recall-speed ranges against the selected packet encoding.
 Exported custom profiles obey these same checks before any request is prepared.
 
+## PTZOptics G2 pan and tilt calibration
+
+`PtzOpticsG2` and the legacy G2 `PtzOptics30x` use the same measured scales
+for absolute positions, relative offsets, limits and position inquiries.
+
+| Axis | VISCA units per degree | Raw position limits | Approximate degrees |
+| --- | ---: | ---: | ---: |
+| Pan | 14.2 | −2448 to +2448 | −172.39 to +172.39 |
+| Tilt | 15.5 | −432 to +1296 | −27.87 to +83.61 |
+
+The [nominal travel specifications in §4.2](visca_reference.md)
+imply 14.4 units per degree on both axes. In [#1160](https://github.com/GrantSparks/grafton-visca/issues/1160),
+images from five NDI G2 heads (12×, 20× and 30×) showed about 1.015° of
+pan and 0.930° of tilt per nominal degree. Dividing 14.4 by each factor
+gives the family estimates above. G3 retains its existing scales.
+
+A separate PT12X-NDI G2 check on 2026-12-21 found about 15° between views
+at pan −2448 and +2448. Comparing that gap with a 240-unit step gave
+about 14.19 units per degree. Nine overlapping views at tilt −300, 0 and
++300 gave roughly 15.3 tilt units per degree with that pan scale fixed.
+Individual installations can also limit travel. This unit reported both
+image flips enabled and stopped at +432 on a request for +1020. Check
+the actual position by inquiry when an endpoint matters.
+
+Use the profile's degree ranges for validation. To reproduce a pose saved
+with 2.0.0, recover the signed words by multiplying each old reading by
+14.4 and rounding to the nearest unit, then call
+`PanTiltCoordinateConversion::to_degrees` with those words. Regenerate
+persisted built-in G2 profile specifications with `ProfileId::spec()`.
+Camera preset numbers and raw VISCA positions are unchanged.
+
 ## Built-In Profile Marker Matrix
 
 The table below lists optional typed support markers emitted by the registry.
@@ -1042,9 +1073,10 @@ keep any smoke-check notes private.
   document increasing raw pan as left and increasing raw tilt as up. The
   PTZOptics sources give degree ranges but no raw direction, so those profiles
   follow the R8 convention. R11 v2.20 now establishes BRC-H900 pan increasing
-  left and tilt increasing up; those source-backed signs are used. Only PTZOptics G2 tilt has been
-  verified on hardware (below); pan direction, `PtzOpticsG3` and BRC-H900
-  remain unverified. `tests/integration/pan_tilt_polarity.rs` pins the encoded direction of
+  left and tilt increasing up. The [G2 image check](#ptzoptics-g2-pan-and-tilt-calibration)
+  confirmed increasing pan moves right and increasing tilt moves up on a
+  PT12X-NDI G2. The G3 and BRC-H900 directions remain unverified on hardware.
+  `tests/integration/pan_tilt_polarity.rs` pins the encoded direction of
   +45° for every built-in profile.
 
 The FR7 and BRC-H900 shutter entries are gaps in the evidence, not statements

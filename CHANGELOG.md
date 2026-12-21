@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `PtzOpticsG2` and legacy G2 `PtzOptics30x` use 14.2 pan and 15.5 tilt
+  units per degree for moves, limits and readback. Raw limits stay the
+  same. Regenerate saved built-in profiles and [convert stored angles](docs/camera_profile_support.md#ptzoptics-g2-pan-and-tilt-calibration)
+  to reproduce earlier poses (#1160).
 - The shared owner treats Sony Push AF release as a focus STOP. A halt now
   releases a held Push AF button when that was the last continuous focus
   command that may have taken effect. Release uses the same reserved

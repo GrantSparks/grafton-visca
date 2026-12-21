@@ -118,7 +118,7 @@ The following are accepted across the three PTZOptics Gen‑2 NDI®\|HX models u
 | Streams | Two IP video streams are supported. |
 | Audio | 3.5mm line-in; AAC audio over supported stream/output paths. |
 | Serial | RS‑232 and RS‑485 with VISCA / Pelco‑D / Pelco‑P. |
-| PTZ mechanics | Pan ±170°; tilt −30° to +90°. |
+| PTZ mechanics | Nominal pan ±170° and tilt −30° to +90°. See the [measured G2 conversion](camera_profile_support.md#ptzoptics-g2-pan-and-tilt-calibration) for VISCA positions. |
 | PTZ speed | Pan 1.7°/s to 100°/s; tilt 1.7°/s to 69.9°/s. |
 | Presets | 255 via serial/IP capability statements; IR remote supports 10 presets; raw VISCA command table only documents `0–127`. |
 | Preset accuracy | 0.1°. |

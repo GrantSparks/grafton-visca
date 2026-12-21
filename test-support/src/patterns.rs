@@ -162,14 +162,14 @@ pub mod pan_tilt {
         VISCA_TERMINATOR,
     ];
 
-    /// Absolute pan/tilt drive to pan `+144` units and tilt `-72` units at pan
+    /// Absolute pan/tilt drive to pan `+142` units and tilt `-78` units at pan
     /// speed `0x0A` and tilt speed `0x05`.
     ///
-    /// `+144` is `0x0090`, sent as the nibbles `00 00 09 00`; `-72` is the
-    /// two's-complement `0xFFB8`, sent as the nibbles `0F 0F 0B 08`. The two
+    /// `+142` is `0x008E` (nibbles `00 00 08 0E`). The tilt word is the
+    /// two's-complement `0xFFB2` (nibbles `0F 0F 0B 02`). The two
     /// groups are deliberately dissimilar so a pan/tilt transposition is not
     /// self-cancelling.
-    pub const ABSOLUTE_PAN_144_TILT_NEG_72: &[u8] = &[
+    pub const ABSOLUTE_PAN_142_TILT_NEG_78: &[u8] = &[
         0x81,
         0x01,
         0x06,
@@ -178,18 +178,18 @@ pub mod pan_tilt {
         0x05,
         0x00,
         0x00,
-        0x09,
-        0x00,
+        0x08,
+        0x0E,
         0x0F,
         0x0F,
         0x0B,
-        0x08,
+        0x02,
         VISCA_TERMINATOR,
     ];
 
     /// Relative pan/tilt drive with the same fields as
-    /// [`ABSOLUTE_PAN_144_TILT_NEG_72`], on the relative opcode `0x03`.
-    pub const RELATIVE_PAN_144_TILT_NEG_72: &[u8] = &[
+    /// [`ABSOLUTE_PAN_142_TILT_NEG_78`], on the relative opcode `0x03`.
+    pub const RELATIVE_PAN_142_TILT_NEG_78: &[u8] = &[
         0x81,
         0x01,
         0x06,
@@ -198,12 +198,12 @@ pub mod pan_tilt {
         0x05,
         0x00,
         0x00,
-        0x09,
-        0x00,
+        0x08,
+        0x0E,
         0x0F,
         0x0F,
         0x0B,
-        0x08,
+        0x02,
         VISCA_TERMINATOR,
     ];
 }
