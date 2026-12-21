@@ -1451,31 +1451,10 @@ impl ProfileSpec {
             .is_some_and(|supported| supported.contains(axes))
     }
 
-    /// Fully validated STOP paths, with both zoom drive encodings when offered.
+    /// Fully validated STOP paths, including alternate zoom and focus encodings.
     #[cfg(any(feature = "blocking", feature = "async"))]
     pub(crate) fn stop_paths(&self) -> crate::stop_request::StopPaths {
-        use crate::command::semantics::StopCommand;
-        let mut paths = crate::stop_request::StopPaths::default();
-        for stop in StopCommand::ALL {
-            if stop.validate(self).is_err() {
-                continue;
-            }
-            let path = if *stop == StopCommand::Fr7ZoomHighResolutionStop {
-                &mut paths.zoom_high_resolution
-            } else if stop.axes() == AffectedAxes::PAN_TILT {
-                &mut paths.pan_tilt
-            } else if stop.axes() == AffectedAxes::ZOOM {
-                &mut paths.zoom
-            } else {
-                &mut paths.focus
-            };
-            // Alternative encodings of one axis share its reserve slot.
-            path.get_or_insert(*stop);
-        }
-        if paths.zoom.is_none() {
-            paths.zoom = paths.zoom_high_resolution.take();
-        }
-        paths
+        crate::stop_request::StopPaths::for_profile(self)
     }
 
     #[cfg(any(feature = "blocking", feature = "async"))]
@@ -2430,10 +2409,12 @@ mod tests {
                 {
                     assert_eq!(path.is_some(), request.is_some());
                     if let (Some(stop), Some(request)) = (path, request) {
-                        let request = request.expect("selected STOP prepares");
+                        let prepared = request.expect("selected STOP prepares");
+                        assert_eq!(prepared.alternate.is_some(), stop.alternate.is_some());
+                        let request = prepared.request;
                         assert_eq!(
                             request.context().motion.map(|motion| motion.axes),
-                            Some(stop.axes())
+                            Some(stop.primary.axes())
                         );
                         assert!(request.is_stop());
                     }

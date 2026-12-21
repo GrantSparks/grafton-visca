@@ -5,6 +5,10 @@
 //! blocking API is enabled by default. The async API takes a Tokio, smol, or
 //! caller-provided executor.
 //!
+//! The optional `mcp` feature lets Model Context Protocol clients share
+//! named cameras through a standalone server or an embedded `rmcp` handler.
+//! See the [MCP guide](https://github.com/GrantSparks/grafton-visca/blob/main/docs/mcp.md).
+//!
 //! ## Quick start
 //!
 //! Read the power state of a PTZOptics G2 over TCP using its default port.
@@ -319,6 +323,9 @@ mod stop_request;
 /// Bounded owner metrics and diagnostic subscriptions.
 pub mod observability;
 
+#[cfg(feature = "mcp")]
+pub mod mcp;
+
 /// Read-only target-local state projections committed by the owner.
 pub mod state_cache;
 
@@ -449,6 +456,10 @@ mod migration_guide_snippets {}
 #[cfg(all(doctest, feature = "blocking"))]
 #[doc = include_str!("../docs/usage_2_0.md")]
 mod usage_guide_snippets {}
+
+#[cfg(all(doctest, feature = "mcp"))]
+#[doc = include_str!("../docs/mcp.md")]
+mod mcp_guide_snippets {}
 
 // Exhaustive literal-byte inventory tied to the built-in semantic ledger.
 #[cfg(test)]

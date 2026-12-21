@@ -108,6 +108,12 @@ macro_rules! active_grafton_visca_features {
         if cfg!(feature = "transport-serial-tokio") {
             features.push("transport-serial-tokio");
         }
+        if cfg!(feature = "mcp") {
+            features.push("mcp");
+        }
+        if cfg!(feature = "mcp-http") {
+            features.push("mcp-http");
+        }
         if cfg!(feature = "test-utils") {
             features.push("test-utils");
         }
@@ -1109,6 +1115,8 @@ runtime-tokio = []
 runtime-smol = []
 transport-serial = []
 transport-serial-tokio = []
+mcp = []
+mcp-http = []
 test-utils = []
 serde = []
 schemars = []

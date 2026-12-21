@@ -2132,7 +2132,6 @@ impl PushAfRelease {
 builtin_request! {
     PushAfRelease => PushAfRelease: AppliedOnly {
         size: 7,
-        policy: (Quick, Movement, User),
         wire: |_: &PushAfRelease| PushAF::Release,
     };
 }
@@ -4451,7 +4450,7 @@ mod tests {
         assert_policy::<PushAfRelease>(
             7,
             CommandTimeoutClass::Quick,
-            CommandRetryClass::Movement,
+            CommandRetryClass::Standard,
             SubmissionClass::User,
         );
     }

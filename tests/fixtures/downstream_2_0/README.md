@@ -1,9 +1,10 @@
 # Downstream 2.0 contract fixture
 
 This fixture checks the `2.0.0` API with Tokio, the async and Tokio serial
-facades, serde, schemars, and ts-rs. It exercises the owner-backed Tokio
-constructor's `Send` contract, noun access, profile lowering, schema generation,
-and serialization.
+facades, MCP over stdio and HTTP, serde, schemars, and ts-rs. It exercises
+the owner-backed Tokio constructor's `Send` contract, noun access, profile
+lowering, schema generation, serialization, and embedding a read-only
+handler in an rmcp host.
 
 The BRC-300 assertion checks the base image noun used by profile-specific
 adapters. The picture-effect test checks that model-specific bytes without

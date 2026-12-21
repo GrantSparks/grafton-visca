@@ -26,12 +26,12 @@ macro_rules! state_key_ledger {
         pub enum StateKey { $(#[doc = $doc] $key),+ }
 
         impl StateKey {
-            #[cfg(all(test, any(feature = "blocking", feature = "async")))]
+            #[cfg(any(feature = "mcp", all(test, any(feature = "blocking", feature = "async"))))]
             pub(crate) const fn noun_name(self) -> &'static str {
                 match self { $(Self::$key => <$view as CacheNoun>::NAME),+ }
             }
 
-            #[cfg(all(test, any(feature = "blocking", feature = "async")))]
+            #[cfg(any(feature = "mcp", all(test, any(feature = "blocking", feature = "async"))))]
             pub(crate) const fn property_name(self) -> &'static str {
                 match self { $(Self::$key => stringify!($getter)),+ }
             }
@@ -56,6 +56,13 @@ macro_rules! state_key_ledger {
         pub enum KnownState { $(#[doc = $doc] $key($value)),+ }
 
         impl KnownState {
+            // A named MCP property already identifies its key. Use the
+            // setter's bare JSON value, without the enum's extra tag.
+            #[cfg(feature = "mcp")]
+            pub(crate) fn property_value(self) -> serde_json::Value {
+                match self { $(Self::$key(value) => serde_json::json!(value)),+ }
+            }
+
             /// Returns the key whose value this variant establishes.
             #[must_use]
             pub const fn key(self) -> StateKey {
@@ -100,7 +107,10 @@ macro_rules! state_key_ledger {
 
 // This list names views only. Keys, values and getters are declared together
 // in state_key_ledger, so a view cannot invent a second projection for a key.
-#[cfg(all(test, any(feature = "blocking", feature = "async")))]
+#[cfg(any(
+    feature = "mcp",
+    all(test, any(feature = "blocking", feature = "async"))
+))]
 trait CacheNoun {
     const NAME: &'static str;
 }
@@ -115,7 +125,7 @@ macro_rules! state_cache_nouns {
                 cache: StateCache,
             }
 
-            #[cfg(all(test, any(feature = "blocking", feature = "async")))]
+            #[cfg(any(feature = "mcp", all(test, any(feature = "blocking", feature = "async"))))]
             impl CacheNoun for $view {
                 const NAME: &'static str = stringify!($noun);
             }

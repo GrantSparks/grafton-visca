@@ -85,7 +85,7 @@ impl AppliedStateEffectRequirement {
     }
 
     /// Returns the affected write-only state key.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "mcp"))]
     #[must_use]
     pub(crate) const fn state(self) -> StateKey {
         match self {
@@ -152,7 +152,7 @@ impl BuiltinRequestClass {
     }
 
     /// Returns the operation's exact axis selection, if any.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "mcp"))]
     #[must_use]
     pub(crate) const fn axes(self) -> Option<BuiltinAxisSelection> {
         match self {
@@ -206,7 +206,7 @@ impl BuiltinRequestClass {
 
     /// Returns the closed write-only state requirement, if any.
     #[must_use]
-    #[cfg(test)]
+    #[cfg(any(test, feature = "mcp"))]
     pub(crate) const fn state_effect(self) -> Option<AppliedStateEffectRequirement> {
         match self {
             Self::Plain { state_effect } => state_effect,
@@ -546,7 +546,7 @@ builtin_command_ledger! {
     FocusNearLimit => { class: plain, packet: Some(crate::source_evidence::PacketPattern::exact(&crate::command::bytes::constants::focus::NEAR_LIMIT)), source: crate::source_evidence::source!([(R8, "r8-focusnearlimit-command")]) },
     FocusLock => { class: plain(Set(FocusLock)), packet: Some(crate::source_evidence::PacketPattern::exact(&crate::command::bytes::constants::focus::LOCK)), source: crate::source_evidence::source!([(R1, "r1-focuslock-command"), (R14, "r14-focuslock-command")]) },
     PushAfPress => { class: applied(FOCUS), packet: Some(crate::source_evidence::PacketPattern::exact(&crate::command::bytes::constants::focus::PUSH_AF).then(&[0x01], &[0xFF])), source: crate::source_evidence::source!([(R7, "r7-pushafpress-command")]) },
-    PushAfRelease => { class: applied(FOCUS), packet: Some(crate::source_evidence::PacketPattern::exact(&crate::command::bytes::constants::focus::PUSH_AF).then(&[0x00], &[0xFF])), source: crate::source_evidence::source!([(R7, "r7-pushafrelease-command")]) },
+    PushAfRelease => { class: applied_stop(FOCUS), packet: Some(crate::source_evidence::PacketPattern::exact(&crate::command::bytes::constants::focus::PUSH_AF).then(&[0x00], &[0xFF])), source: crate::source_evidence::source!([(R7, "r7-pushafrelease-command")]) },
     // Presets.
     PresetRecall => { class: targeted(profile_preset_recall), packet: Some(crate::source_evidence::PacketPattern::exact(&crate::command::bytes::constants::preset::MEMORY).then(&[0x02], &[0xFF])), source: crate::source_evidence::source!([(R1, "r1-presetrecall-command"), (R14, "r14-presetrecall-command"), (R7, "r7-presetrecall-command"), (R11, "r11-presetrecall-command"), (R8, "r8-presetrecall-command"), (R12, "r12-presetrecall-command"), (R21, "r21-presetrecall-command")]) },
     PresetRecallSpeed => { class: plain(Set(PresetsRecallSpeed)), packet: Some(crate::source_evidence::PacketPattern::exact(&crate::command::bytes::constants::preset::RECALL_SPEED).then(&[0, 0xFF], &[0, 0xFF])), source: crate::source_evidence::source!([(R1, "r1-presetrecallspeed-command"), (R10, "r10-presetrecallspeed-command")]) },
@@ -1054,7 +1054,7 @@ mod tests {
         pin::<req::PushAfRelease>(
             BuiltinCommand::PushAfRelease,
             Timeout::Quick,
-            Retry::Movement,
+            Retry::Standard,
             p,
         );
 

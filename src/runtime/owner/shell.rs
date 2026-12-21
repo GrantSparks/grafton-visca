@@ -283,6 +283,25 @@ impl OwnerShellCore {
         self.coordinator.begin_turn()
     }
 
+    /// A busy receive lane need never select a timer. Check owner-held
+    /// deadlines between turns, preserving receive-first ordering for
+    /// buffered replies and at raw correlation release gates.
+    #[cfg(feature = "mcp")]
+    pub(super) fn due_drive(
+        &mut self,
+        now: Instant,
+        driver: &mut impl RetainedStreamInput,
+    ) -> Option<OwnerEvent> {
+        if self.state.drives.is_empty()
+            || !self.state.raw_correlation_releases_due(now).is_empty()
+            || driver.has_ready_buffered_input()
+        {
+            return None;
+        }
+        let halt = self.state.due_drive(now)?;
+        Some(OwnerEvent::Cancellation(CancellationBoundary::Halt(halt)))
+    }
+
     /// Plan one turn at `now`, the instant the shell sampled for it.
     pub(super) fn plan(
         &mut self,
@@ -616,7 +635,7 @@ impl OwnerShellCore {
             if let AppliedEffect::Transmit(staged) = applied {
                 if self
                     .state
-                    .expire_unwritten_halt_into(&staged, observed_at, effects)
+                    .expire_unwritten_motion_into(&staged, observed_at, effects)
                 {
                     continue;
                 }
@@ -1025,6 +1044,14 @@ impl OwnerShellCore {
                 let verdict = self.state.admit_in_turn(&turn, request, permit, observer);
                 let _ = reply.try_send(verdict);
             }
+            #[cfg(feature = "mcp")]
+            AdmissionReplySink::Drive { plan, reply } => {
+                let verdict = self.state.admit_in_turn(&turn, request, permit, observer);
+                if let Ok(admitted) = &verdict {
+                    self.state.arm_drive(admitted.identity.request_id(), plan);
+                }
+                let _ = reply.try_send(verdict);
+            }
             AdmissionReplySink::Operation { motion, reply } => {
                 let verdict = self
                     .state
@@ -1080,6 +1107,8 @@ impl OwnerShellCore {
     fn handle_control(&mut self, control: ControlBoundary, now: Instant) {
         self.flush_pre_admission_rejections(true);
         match control {
+            #[cfg(feature = "mcp")]
+            ControlBoundary::DriveChanged => {}
             ControlBoundary::FlushAdmissionRejections => {}
             #[cfg(all(test, any(feature = "runtime-tokio", feature = "runtime-smol")))]
             ControlBoundary::Snapshot(reply) => {
@@ -1160,6 +1189,8 @@ impl OwnerShellCore {
             }
             while let Ok(control) = self.receivers.control.try_recv() {
                 match control {
+                    #[cfg(feature = "mcp")]
+                    ControlBoundary::DriveChanged => {}
                     ControlBoundary::FlushAdmissionRejections => {
                         self.flush_pre_admission_rejections(true);
                         continue;
@@ -1763,7 +1794,6 @@ mod tests {
                 prepared: crate::prepared::PreparedHalt {
                     target: TargetSlot::CAMERA_1,
                     axes: None,
-                    zoom_high_resolution: None,
                     requests: [None, None, None],
                     budget: Duration::from_secs(1),
                 },
@@ -2068,7 +2098,6 @@ mod tests {
             prepared: crate::prepared::PreparedHalt {
                 target: TargetSlot::CAMERA_1,
                 axes: Some(crate::AffectedAxes::MOVEMENT),
-                zoom_high_resolution: None,
                 requests: [
                     Some(Ok(declared_request(true).into())),
                     Some(Ok(declared_request(true).into())),
@@ -2121,7 +2150,6 @@ mod tests {
                     prepared: crate::prepared::PreparedHalt {
                         target: TargetSlot::CAMERA_1,
                         axes: Some(crate::AffectedAxes::MOVEMENT),
-                        zoom_high_resolution: None,
                         requests: [
                             Some(Ok(declared_request(true).into())),
                             Some(Ok(declared_request(true).into())),
@@ -2217,7 +2245,6 @@ mod tests {
                 prepared: crate::prepared::PreparedHalt {
                     target: TargetSlot::CAMERA_1,
                     axes: Some(crate::AffectedAxes::ZOOM),
-                    zoom_high_resolution: None,
                     requests: [None, Some(Ok(declared_request(true).into())), None],
                     budget: Duration::from_secs(1),
                 },

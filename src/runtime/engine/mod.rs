@@ -12,8 +12,12 @@ mod occupancy;
 mod stream;
 mod stream_ledger;
 pub(crate) use lifecycle::*;
+mod drive;
+#[cfg(feature = "mcp")]
+mod motion_writes;
+#[cfg(feature = "mcp")]
+pub(crate) use motion_writes::{MotionWrite, MotionWrites};
 mod types;
-mod zoom_drive;
 
 use correlation::{CorrelationMode, CorrelationRef, CorrelationState};
 use holds::StreamScope;
@@ -22,13 +26,13 @@ pub(crate) use inquiry_shape::MAX_RAW_INQUIRY_SHAPE_CLASSES_PER_TARGET;
 use occupancy::Occupancy;
 use stream::{DatagramContext, StreamContext};
 
+pub(crate) use drive::DriveFamily;
+use drive::{DriveHistory, DriveWrite};
 use stream_ledger::{
     Answer, Answered, Evidence, LaneState, NamedFrame, Outstanding, Owes, Resolved, Retro,
     Standing, StreamLedger,
 };
 pub(crate) use types::*;
-pub(crate) use zoom_drive::ZoomDriveFamily;
-use zoom_drive::{ZoomDriveHistory, ZoomDriveWrite};
 
 use std::{
     cmp::Ordering,
@@ -574,7 +578,7 @@ struct TargetState {
     policy: Option<TargetPolicy>,
     motion_fences: [u64; HALT_AXES.len()],
     pan_tilt_drive_restart: PanTiltDriveRestart,
-    zoom_drive: ZoomDriveHistory,
+    drive: DriveHistory,
 }
 
 #[derive(Debug, Default)]
@@ -624,6 +628,8 @@ pub(crate) struct ProtocolEngine {
 
 #[derive(Debug)]
 pub(crate) struct EngineCore {
+    #[cfg(feature = "mcp")]
+    pub(crate) motion_writes: MotionWrites,
     policy: ProtocolPolicy,
     targets: PerTarget<TargetState>,
     entries: EntryTable,
@@ -693,6 +699,8 @@ impl ProtocolEngine {
         Ok(Self {
             correlation,
             core: EngineCore {
+                #[cfg(feature = "mcp")]
+                motion_writes: MotionWrites::default(),
                 policy,
                 targets: PerTarget::from_fn(|target| TargetState {
                     policy: targets[target],
@@ -762,20 +770,21 @@ impl ProtocolEngine {
         &self,
         request: RequestId,
         transmission: TransmissionId,
-    ) -> Option<(TargetSlot, crate::AffectedAxes, u64)> {
+    ) -> Option<(TargetSlot, crate::AffectedAxes, u64, bool)> {
         let entry = self.entries.get(&request)?;
         let context = entry.request.context();
         let motion = context.motion?;
         entry.active_write(transmission)?;
-        Some((context.target, motion.axes, context.submission_order))
+        Some((
+            context.target,
+            motion.axes,
+            context.submission_order,
+            entry.request.is_stop(),
+        ))
     }
 
-    pub(crate) fn offer_high_resolution_zoom_stop(
-        &mut self,
-        id: RequestId,
-        wire: Arc<EncodedMessage>,
-    ) {
-        self.entries.offer_high_resolution_zoom_stop(id, wire);
+    pub(crate) fn offer_alternate_stop(&mut self, id: RequestId, wire: Arc<EncodedMessage>) {
+        self.entries.offer_alternate_stop(id, wire);
     }
 
     /// Project the retained cause from the engine's complete terminal verdict.
@@ -970,18 +979,26 @@ impl ProtocolEngine {
         now: Instant,
     ) -> Option<Vec<Effect>> {
         let mut effects = Vec::new();
-        self.expire_unwritten_halt_into(request, transmission, now, &mut effects)
+        self.expire_unwritten_motion_into(request, transmission, now, false, &mut effects)
             .then_some(effects)
     }
 
-    pub(crate) fn expire_unwritten_halt_into(
+    pub(crate) fn expire_unwritten_motion_into(
         &mut self,
         request: RequestId,
         transmission: TransmissionId,
         now: Instant,
+        drive_disarmed: bool,
         effects: &mut Vec<Effect>,
     ) -> bool {
-        EngineMethods::expire_unwritten_halt_into(self, request, transmission, now, effects)
+        EngineMethods::expire_unwritten_motion_into(
+            self,
+            request,
+            transmission,
+            now,
+            drive_disarmed,
+            effects,
+        )
     }
 
     pub(crate) fn raw_correlation_releases_due(&self, now: Instant) -> RawCorrelationReleaseSet {
@@ -1486,25 +1503,28 @@ trait EngineMethods: EngineAccess {
         self.finish_decision(now, effects)
     }
 
-    /// A staged write is still unsent. Expire an overdue halt STOP here,
+    /// A staged write is still unsent. Expire a timed drive or halt STOP here,
     /// without fabricating a transport failure or poisoning a healthy stream.
-    fn expire_unwritten_halt_into(
+    fn expire_unwritten_motion_into(
         &mut self,
         request: RequestId,
         transmission: TransmissionId,
         now: Instant,
+        drive_disarmed: bool,
         sink: &mut Vec<Effect>,
     ) -> bool {
-        let expired = self.expire_unwritten_halt_inner(request, transmission, now, sink);
+        let expired =
+            self.expire_unwritten_motion_inner(request, transmission, now, drive_disarmed, sink);
         self.debug_assert_invariants();
         expired
     }
 
-    fn expire_unwritten_halt_inner(
+    fn expire_unwritten_motion_inner(
         &mut self,
         request: RequestId,
         transmission: TransmissionId,
         now: Instant,
+        drive_disarmed: bool,
         sink: &mut Vec<Effect>,
     ) -> bool {
         let Some(owner) = self.transmission_owner(request, transmission) else {
@@ -1518,11 +1538,12 @@ trait EngineMethods: EngineAccess {
             sink.push(Effect::Ignored(IgnoreReason::StaleTransmission));
             return true;
         };
-        if entry
-            .request
-            .context()
-            .dispatch_deadline
-            .is_none_or(|deadline| now < deadline)
+        if !drive_disarmed
+            && entry
+                .request
+                .context()
+                .dispatch_deadline
+                .is_none_or(|deadline| now < deadline)
         {
             return false;
         }
@@ -1699,9 +1720,9 @@ trait EngineMethods: EngineAccess {
             self.finish(request, Error::RuntimeIdentityExhausted, now, effects);
             return;
         };
-        if let Some(target) = self.entries.halt_zoom_target(request) {
-            let high_resolution = self.targets[target].zoom_drive.use_high_resolution_stop();
-            self.entries.select_halt_zoom_stop(request, high_resolution);
+        if let Some((target, axis)) = self.entries.halt_target(request) {
+            let alternate = self.targets[target].drive.use_alternate(axis);
+            self.entries.select_halt_stop(request, alternate);
         }
         let Some(entry) = self.entries.get(&request) else {
             return;
@@ -2363,13 +2384,13 @@ trait EngineMethods: EngineAccess {
                 self.entries.sony_command_written(request, transmission);
             }
             if matches!(owner.write, ActiveWrite::Request { .. }) {
-                let zoom_drive = self.entries.get(&request).and_then(|entry| {
-                    let family = entry.request.wire().zoom_drive_family()?;
-                    let write = ZoomDriveWrite::new(transmission, family);
+                let drive = self.entries.get(&request).and_then(|entry| {
+                    let family = entry.request.wire().drive_family()?;
+                    let write = DriveWrite::new(transmission, family);
                     Some((entry.request.context().target, write))
                 });
-                if let Some((target, write)) = zoom_drive {
-                    self.targets[target].zoom_drive.record(request, write);
+                if let Some((target, write)) = drive {
+                    self.targets[target].drive.record(request, write);
                 }
             }
         }
@@ -3474,7 +3495,7 @@ trait EngineMethods: EngineAccess {
                 self.displace_sony_socket(predecessor, now, effects);
             }
             if let Some(changed) = self.entries.accept_sony_named_ack(id, socket, next) {
-                self.targets[target].zoom_drive.retire(id, true);
+                self.targets[target].drive.retire(id, true);
                 effects.push(Effect::Transition {
                     id,
                     from: changed.from,
@@ -3510,7 +3531,7 @@ trait EngineMethods: EngineAccess {
         if let Some(changed) = claim.install(next) {
             // Once this attempt is accepted, a later cancellation or error
             // cannot establish that its continuous drive had no effect.
-            self.targets[target].zoom_drive.retire(id, true);
+            self.targets[target].drive.retire(id, true);
             effects.push(Effect::Transition {
                 id,
                 from: changed.from,
@@ -3548,7 +3569,7 @@ trait EngineMethods: EngineAccess {
             now,
             effects,
         );
-        self.targets[target].zoom_drive.retire(id, true);
+        self.targets[target].drive.retire(id, true);
     }
 
     fn completion(
@@ -4271,7 +4292,9 @@ trait EngineMethods: EngineAccess {
                 entry.current_attempt_may_have_effect(evidence),
             )
         }) {
-            self.targets[target].zoom_drive.retire(id, possibly_applied);
+            self.targets[target].drive.retire(id, possibly_applied);
+            #[cfg(feature = "mcp")]
+            self.motion_writes.end_attempt(id, possibly_applied);
         }
         self.retire_answers(id, now, effects);
         self.release_attempt_ownership(id);
@@ -5061,9 +5084,10 @@ trait EngineMethods: EngineAccess {
         let outcome = outcome.for_request(&entry.request);
         let context = entry.request.context();
         let target = context.target;
-        self.targets[target]
-            .zoom_drive
-            .retire(id, entry.current_attempt_may_have_effect(evidence));
+        let possible = entry.current_attempt_may_have_effect(evidence);
+        self.targets[target].drive.retire(id, possible);
+        #[cfg(feature = "mcp")]
+        self.motion_writes.end_attempt(id, possible);
         if self.targets[target]
             .pan_tilt_drive_cancel_interval(context)
             .is_some()

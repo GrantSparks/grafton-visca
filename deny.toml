@@ -27,6 +27,16 @@ allow = ["MPL-2.0"]
 name = "smartstring"
 allow = ["MPL-2.0"]
 
+[[licenses.exceptions]]
+# axum route matching, only with the optional mcp-http transport.
+name = "matchit"
+allow = ["MIT", "BSD-3-Clause"]
+
+[[licenses.exceptions]]
+# fluent-uri via jsonschema in the unpublished MCP test helpers.
+name = "borrow-or-share"
+allow = ["MIT-0"]
+
 [advisories]
 ignore = [
     # Unmaintained (no known vulnerability). Reached only through the optional

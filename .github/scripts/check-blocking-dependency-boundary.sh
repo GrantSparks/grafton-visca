@@ -25,6 +25,9 @@ readonly forbidden=(
     futures-lite
     futures-executor
     pollster
+    rmcp
+    axum
+    uuid
 )
 
 # A dependency that must appear in every blocking feature set checked here.
