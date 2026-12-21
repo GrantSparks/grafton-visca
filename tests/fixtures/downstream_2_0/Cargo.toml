@@ -15,7 +15,7 @@ grafton-visca = { path = "../../..", version = "=2.0.0", default-features = fals
     "schemars",
     "ts-rs",
 ] }
-rmcp = { version = "3.13", default-features = false, features = ["server"] }
+rmcp = { version = "3.16", default-features = false, features = ["server"] }
 schemars = "1.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

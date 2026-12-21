@@ -16,6 +16,9 @@ homepage = "https://www.grafton.ai"
 edition = "2021"
 rust-version = "1.98"
 
+[workspace.dependencies]
+rmcp = { version = "3.16", default-features = false }
+
 [package]
 name = "grafton-visca"
 version.workspace = true
@@ -121,7 +124,7 @@ test-utils = ["grafton-visca-test-support/test-utils"]
 
 [dependencies]
 jsonschema = { version = "0.66", optional = true, default-features = false }
-rmcp = { version = "3.13", optional = true, default-features = false, features = ["base64", "server", "transport-io", "elicitation"] }
+rmcp = { workspace = true, optional = true, features = ["base64", "server", "transport-io", "elicitation", "skill-digest"] }
 uuid = { version = "1.29.3", optional = true, features = ["v4"] }
 axum = { version = "0.8.9", optional = true, default-features = false, features = ["http1", "tokio"] }
 bytes = "1.11"

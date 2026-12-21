@@ -10,8 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The optional `mcp` feature adds the read-only-by-default `grafton-visca-mcp`
-  stdio server and `mcp::ViscaServer` for embedded rmcp hosts. Share named
-  cameras, check an action's limits, plan a shot and opt into typed control
+  stdio server and `mcp::ViscaServer` for embedding in `rmcp` 3.x hosts
+  (3.16 or later). Share named cameras, check an action's limits,
+  plan a shot and opt into typed control
   with optional confirmation. Pan and tilt bounds follow the registered
   profile and mount. Results include verification guidance and
   follow-up calls to resume observation without repeating a move. Add

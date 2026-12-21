@@ -419,7 +419,7 @@ trusted host enforcing authentication and authorization.
 ## Embed in a Rust host
 
 Enable `mcp` on `grafton-visca`. Use a compatible `rmcp` 3.x dependency
-(starting at 3.13) and a Tokio runtime. The server implements
+(starting at 3.16) and a Tokio runtime. The server implements
 `rmcp::ServerHandler`. Its clones share the same registrations, operations
 and polling. Build one server for the fleet and clone it per connection.
 
