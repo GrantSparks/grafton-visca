@@ -85,13 +85,24 @@ async = [
 runtime-tokio = ["async", "dep:tokio", "dep:socket2"]
 runtime-smol = ["async", "dep:smol", "dep:async-io", "dep:libc", "dep:socket2"]
 
+# The embedded handler and stdio server share Tokio camera sessions. Keep the
+# HTTP stack, client test drivers and simulator out of the stdio library.
+mcp = [
+    "runtime-tokio", "tokio/signal", "schemars", "dep:rmcp", "dep:uuid", "dep:jsonschema",
+    "grafton-visca-test-support/mcp",
+]
+mcp-http = [
+    "mcp", "dep:axum", "rmcp/transport-streamable-http-server",
+    "grafton-visca-test-support/mcp-http",
+]
+
 # Transport features
 transport-serial = ["blocking", "dep:serialport", "dep:tracing"]
 # `serialport` is already linked through `tokio-serial`; naming it lets the
 # blocking and Tokio serial transports open ports through one shared builder.
 transport-serial-tokio = ["dep:tokio-serial", "dep:serialport", "dep:tracing", "runtime-tokio"]
 
-# JSON-specific library helpers are used only when building schemas.
+# JSON-specific library helpers are used for schemas and MCP.
 serde = ["dep:serde"]
 schemars = ["serde", "dep:schemars", "dep:serde_json"]
 ts-rs = ["serde", "dep:ts-rs"]
@@ -109,6 +120,10 @@ ts-rs = ["serde", "dep:ts-rs"]
 test-utils = ["grafton-visca-test-support/test-utils"]
 
 [dependencies]
+jsonschema = { version = "0.66", optional = true, default-features = false }
+rmcp = { version = "3.13", optional = true, default-features = false, features = ["base64", "server", "transport-io", "elicitation"] }
+uuid = { version = "1.29.3", optional = true, features = ["v4"] }
+axum = { version = "0.8.9", optional = true, default-features = false, features = ["http1", "tokio"] }
 bytes = "1.11"
 flume = { version = "0.12", optional = true, default-features = false, features = ["select"] }
 smallvec = { version = "1.15", features = ["const_generics"] }
@@ -165,6 +180,11 @@ serde_json = "1.0"
 # stripped from the published manifest with every other path-only
 # dev-dependency.
 grafton-visca-test-support = { path = "test-support" }
+
+[[bin]]
+name = "grafton-visca-mcp"
+path = "src/bin/grafton-visca-mcp.rs"
+required-features = ["mcp"]
 
 [[example]]
 name = "quickstart"

@@ -21,7 +21,7 @@ mod facades {
         fake_camera::{self, FakeCamera},
     };
 
-    const RELATIVE: [u8; 15] = [0x81, 1, 6, 3, 1, 1, 0, 0, 0, 0, 15, 13, 7, 8, 0xff];
+    const RELATIVE: [u8; 15] = [0x81, 1, 6, 3, 1, 1, 0, 0, 0, 0, 15, 13, 4, 6, 0xff];
 
     fn camera() -> FakeCamera {
         FakeCamera::visca(|_, answer| {

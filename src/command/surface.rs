@@ -226,7 +226,7 @@ macro_rules! assert_typed_header {
     ($assertion:ident, $base:tt, $row:tt, $noun:expr, $method:expr) => {};
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "mcp"))]
 pub(crate) use noun_row_gate;
 
 /// What kind of public surface disposition a built-in request has.
@@ -1059,7 +1059,7 @@ mod tests {
         // in the commit that changes the ledger and name the class in its message.
         assert_eq!(
             (plain, applied_only, stops, targeted, owner_only),
-            (161, 22, 4, 15, 3),
+            (161, 22, 5, 15, 3),
             "the semantic class distribution of the closed ledger changed",
         );
         assert_eq!(seen.len(), BuiltinCommand::ALL.len());

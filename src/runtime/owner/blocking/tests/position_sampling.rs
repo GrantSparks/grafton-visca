@@ -93,6 +93,10 @@ fn position_observations_use_delivery_time_even_when_the_caller_wakes_late() {
                     let turn = state.begin_input_turn(clock.now());
                     let motion_refs = Arc::strong_count(&state.motion);
                     let answer: Box<dyn FnOnce()> = match reply {
+                        #[cfg(feature = "mcp")]
+                        AdmissionReplySink::Drive { .. } => {
+                            panic!("position sampling must never start a timed drive")
+                        }
                         AdmissionReplySink::Request(reply) => {
                             let admitted = state
                                 .admit_in_turn(&turn, request, permit, observer)

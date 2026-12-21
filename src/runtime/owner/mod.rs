@@ -6,6 +6,8 @@
 
 mod active_request;
 mod adapter;
+#[cfg(feature = "mcp")]
+mod drives;
 use active_request::{ActiveRequest, RetiredRequest};
 #[cfg(any(feature = "async", feature = "blocking"))]
 mod halt;
@@ -1351,6 +1353,8 @@ impl OperationObservation {
 
 #[derive(Debug)]
 pub(crate) struct DiagnosticSubscription {
+    #[cfg(feature = "mcp")]
+    gap: Arc<AtomicBool>,
     receiver: flume::Receiver<DiagnosticEvent>,
     lifecycle: Arc<boundary::OwnerLifecycle>,
     #[cfg(feature = "blocking")]
@@ -1360,6 +1364,14 @@ pub(crate) struct DiagnosticSubscription {
 }
 
 impl DiagnosticSubscription {
+    /// Signal lost evidence to consumers maintaining a resource snapshot.
+    /// Each subscription has its own loss flag. The aggregate owner metric
+    /// also counts unrelated observers that may have stopped reading.
+    #[cfg(feature = "mcp")]
+    pub(crate) fn take_gap(&self) -> bool {
+        self.gap.swap(false, Ordering::Relaxed)
+    }
+
     pub(crate) fn try_recv(&self) -> Option<DiagnosticEvent> {
         self.receiver.try_recv().ok()
     }
@@ -1428,6 +1440,8 @@ impl DiagnosticSubscription {
 
 #[derive(Debug)]
 struct DiagnosticSubscriber {
+    #[cfg(feature = "mcp")]
+    gap: Arc<AtomicBool>,
     sender: flume::Sender<DiagnosticEvent>,
 }
 
@@ -1762,6 +1776,9 @@ pub(crate) struct OwnerState {
     tuning: LiveTuning,
     permits: AdmissionPermitPool,
     active: BTreeMap<RequestId, ActiveRequest>,
+    // At most one confirmed drive per target/axis plus in-flight requests.
+    #[cfg(feature = "mcp")]
+    drives: BTreeMap<RequestId, Box<drives::DrivePlan>>,
     motion: Arc<MotionRegistry>,
     target_cache: Arc<PerTarget<Mutex<TargetStateCache>>>,
     diagnostic_subscribers: BTreeMap<u64, DiagnosticSubscriber>,
@@ -1806,6 +1823,8 @@ impl OwnerState {
             permits,
             active: BTreeMap::new(),
             motion: Arc::new(MotionRegistry::default()),
+            #[cfg(feature = "mcp")]
+            drives: BTreeMap::new(),
             target_cache: Arc::new(PerTarget::from_fn(|_| {
                 Mutex::new(TargetStateCache::default())
             })),
@@ -1952,6 +1971,12 @@ impl OwnerState {
     /// the owner can deliver it to diagnostic subscribers.
     #[cfg(any(feature = "async", feature = "blocking"))]
     pub(crate) fn record_dropped_staged_diagnostics(&mut self, count: u64) {
+        #[cfg(feature = "mcp")]
+        if count > 0 {
+            for subscriber in self.diagnostic_subscribers.values() {
+                subscriber.gap.store(true, Ordering::Relaxed);
+            }
+        }
         self.metrics.dropped_staged_diagnostics = self
             .metrics
             .dropped_staged_diagnostics
@@ -1982,7 +2007,13 @@ impl OwnerState {
     }
 
     pub(crate) fn next_wake(&self, now: Instant) -> Option<Instant> {
-        self.engine.next_wake(now)
+        let wake = self.engine.next_wake(now);
+        #[cfg(feature = "mcp")]
+        let wake = wake
+            .into_iter()
+            .chain(self.drives.values().map(|p| p.deadline(now)))
+            .min();
+        wake
     }
 
     #[cfg(any(feature = "async", feature = "blocking"))]
@@ -2147,8 +2178,22 @@ impl OwnerState {
                 .engine
                 .active_write_motion(staged.request, staged.transmission),
         };
-        if let Some((target, axes, token)) = written_motion {
+        if let Some((target, axes, token, _is_stop)) = written_motion {
             self.motion.possibly_written(target, axes, token);
+            #[cfg(feature = "mcp")]
+            if !self.drives.is_empty() {
+                if let Transmission::Request { wire, .. } = &staged.kind {
+                    self.engine.motion_writes.record(
+                        staged.request,
+                        super::engine::MotionWrite {
+                            target,
+                            axes,
+                            transmission: staged.transmission,
+                            stop: _is_stop.then(|| Arc::clone(wire)),
+                        },
+                    );
+                }
+            }
         }
         self.observe_write(staged, &result);
         self.engine.handle_turn_into(
@@ -2164,16 +2209,21 @@ impl OwnerState {
         self.buffers.prepend_effects(effects);
     }
 
-    pub(super) fn expire_unwritten_halt_into(
+    pub(super) fn expire_unwritten_motion_into(
         &mut self,
         staged: &StagedWrite,
         now: Instant,
         effects: &mut VecDeque<Effect>,
     ) -> bool {
-        let expired = self.engine.expire_unwritten_halt_into(
+        #[cfg(feature = "mcp")]
+        let disarmed = self.drive_disarmed(staged.request, now);
+        #[cfg(not(feature = "mcp"))]
+        let disarmed = false;
+        let expired = self.engine.expire_unwritten_motion_into(
             staged.request,
             staged.transmission,
             now,
+            disarmed,
             &mut self.buffers.effect_scratch,
         );
         self.buffers.prepend_effects(effects);
@@ -2336,9 +2386,19 @@ impl OwnerState {
             &self.diagnostic_subscribers,
         );
         let (sender, receiver) = flume::bounded(usize::from(event_capacity.value()));
-        self.diagnostic_subscribers
-            .insert(id, DiagnosticSubscriber { sender });
+        #[cfg(feature = "mcp")]
+        let gap = Arc::new(AtomicBool::new(false));
+        self.diagnostic_subscribers.insert(
+            id,
+            DiagnosticSubscriber {
+                sender,
+                #[cfg(feature = "mcp")]
+                gap: Arc::clone(&gap),
+            },
+        );
         Ok(DiagnosticSubscription {
+            #[cfg(feature = "mcp")]
+            gap,
             receiver,
             lifecycle,
             #[cfg(feature = "blocking")]
@@ -2530,6 +2590,8 @@ impl OwnerState {
                 AppliedEffect::None
             }
             Effect::Terminal { id, outcome } => {
+                #[cfg(feature = "mcp")]
+                self.finish_motion(id, &outcome, delivered_at);
                 let diagnostic = diagnostics::outcome(&outcome);
                 if let Some(active) = self.active.remove(&id) {
                     let RetiredRequest { observer, summary } = active.retire();
@@ -2604,6 +2666,8 @@ impl OwnerState {
             match subscriber.sender.try_send(event) {
                 Ok(()) => {}
                 Err(flume::TrySendError::Full(_)) => {
+                    #[cfg(feature = "mcp")]
+                    subscriber.gap.store(true, Ordering::Relaxed);
                     self.metrics.dropped_diagnostic_events =
                         self.metrics.dropped_diagnostic_events.saturating_add(1);
                 }

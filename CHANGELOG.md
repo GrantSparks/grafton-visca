@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The optional `mcp` feature adds the read-only-by-default `grafton-visca-mcp`
+  stdio server and `mcp::ViscaServer` for embedded rmcp hosts. Share named
+  cameras, check an action's limits, plan a shot and opt into typed control
+  with optional confirmation. Pan and tilt bounds follow the registered
+  profile and mount. Results include verification guidance and
+  follow-up calls to resume observation without repeating a move. Add
+  `mcp-http` for loopback Streamable HTTP or `test-utils` to
+  [rehearse without hardware](docs/mcp.md) (#1158).
+- The session owner schedules a matching STOP for each bounded MCP drive.
+  A rejected replacement keeps the original deadline. A confirmed later
+  move on the same camera and axis retires it, including moves submitted
+  by the embedding host (#1158).
+- `ViscaCameraSimulator` now answers the remaining G2 inquiries used in
+  rehearsal, including anti-flicker, menu visibility, flip, gamma,
+  sharpness, white-balance sensitivity and channel gain and tuning (#1158).
+
+### Fixed
+
+- `PtzOpticsG2` and legacy G2 `PtzOptics30x` use 14.2 pan and 15.5 tilt
+  units per degree for moves, limits and readback. Raw limits stay the
+  same. Regenerate saved built-in profiles and [convert stored angles](docs/camera_profile_support.md#ptzoptics-g2-pan-and-tilt-calibration)
+  to reproduce earlier poses (#1160).
+- The shared owner treats Sony Push AF release as a focus STOP. A halt now
+  releases a held Push AF button when that was the last continuous focus
+  command that may have taken effect. Release uses the same reserved
+  admission and standard retry policy as other STOPs (#1158).
+
 ## [2.0.0] - 2026-11-19
 
 2.0 is a breaking upgrade from 1.x, with owner-backed sessions, matching

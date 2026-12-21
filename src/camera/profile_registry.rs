@@ -1522,8 +1522,8 @@ macro_rules! builtin_profile_registry {
                                     coordinates: {
                                         coordinate_system: $crate::capabilities::CoordinateSystem::SignedCentered,
                                         wire_codec: $crate::capabilities::PanTiltWireCodec::StandardVisca,
-                                        pan_degrees_to_units: 14.4,
-                                        tilt_degrees_to_units: 14.4,
+                                        pan_degrees_to_units: profile_constants::PTZ_OPTICS_G2_PAN_UNITS_PER_DEGREE,
+                                        tilt_degrees_to_units: profile_constants::PTZ_OPTICS_G2_TILT_UNITS_PER_DEGREE,
                                     },
                                     endpoint_quantization: $crate::capabilities::EndpointQuantization::Exact,
                                 },
@@ -1673,6 +1673,7 @@ macro_rules! builtin_profile_registry {
                     },
                     withheld: [],
                     evidence: [
+                        ("pan_tilt", "Image measurements on five NDI G2 heads across the PT12X, PT20X and PT30X variants (#1160) establish separate pan and tilt scales. See docs/camera_profile_support.md for the measured turns and nominal travel."),
                         ("command_cancel", "On the PTZOptics G2 bench (PT30X-NDI G2 firmware ARM 6.3.51THI and PT12X-NDI G2 firmware ARM 6.4.18SHI; 2026-10-05), a socket cancel `81 2y FF` sent while a slow absolute pan/tilt move ran on socket y (ACK `90 4y`) was answered `90 60 02 FF` (syntax error) and the move continued to its target and completed (`90 5y`): the G2 family does not implement socket cancel."),
                         ("focus_range", "R1 and R14 document `81 01 04 48 0p 0q 0r 0s FF` direct focus and the `09 04 48` position reply with `pqrs = Focus Position` but no numeric bounds; the `0x1000..=0xF000` range in docs/visca_reference.md is Axis-only (R6). The profile therefore admits the full 16-bit wire domain and leaves the physical limit to the camera."),
                         ("exposure_code_domains", "R1 and R14 describe two-nibble iris, shutter, gain and bright position registers without model-specific limits or shutter exposure times. The profile admits the full byte for each register and leaves accepted limits to the camera; no shutter time table is established."),
@@ -1886,8 +1887,8 @@ macro_rules! builtin_profile_registry {
                                     coordinates: {
                                         coordinate_system: $crate::capabilities::CoordinateSystem::SignedCentered,
                                         wire_codec: $crate::capabilities::PanTiltWireCodec::StandardVisca,
-                                        pan_degrees_to_units: 14.4,
-                                        tilt_degrees_to_units: 14.4,
+                                        pan_degrees_to_units: profile_constants::PTZ_OPTICS_G2_PAN_UNITS_PER_DEGREE,
+                                        tilt_degrees_to_units: profile_constants::PTZ_OPTICS_G2_TILT_UNITS_PER_DEGREE,
                                     },
                                     endpoint_quantization: $crate::capabilities::EndpointQuantization::Exact,
                                 },
@@ -2037,6 +2038,7 @@ macro_rules! builtin_profile_registry {
                     },
                     withheld: [],
                     evidence: [
+                        ("pan_tilt", "The PT30X-NDI G2 measured in #1160 belongs to this legacy Gen-2 family. Use the shared G2 axis scales and retain the original signed wire limits."),
                         ("command_cancel", "On the PTZOptics G2 bench (PT30X-NDI G2 firmware ARM 6.3.51THI and PT12X-NDI G2 firmware ARM 6.4.18SHI; 2026-10-05), a socket cancel `81 2y FF` sent while a slow absolute pan/tilt move ran on socket y (ACK `90 4y`) was answered `90 60 02 FF` (syntax error) and the move continued to its target and completed (`90 5y`): the G2 family does not implement socket cancel."),
                         ("focus_range", "R1 and R14 document `81 01 04 48 0p 0q 0r 0s FF` direct focus and the `09 04 48` position reply with `pqrs = Focus Position` but no numeric bounds; the `0x1000..=0xF000` range in docs/visca_reference.md is Axis-only (R6). The profile therefore admits the full 16-bit wire domain and leaves the physical limit to the camera."),
                         ("exposure_code_domains", "R1 and R14 describe two-nibble iris, shutter, gain and bright position registers without model-specific limits or shutter exposure times. The profile admits the full byte for each register and leaves accepted limits to the camera; no shutter time table is established."),

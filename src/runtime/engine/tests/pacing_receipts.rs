@@ -140,7 +140,7 @@ fn expired_unwritten_halt_does_not_start_command_spacing() {
     let (transmission, _, _) = request_transmit(&staged);
 
     let mut effects = Vec::new();
-    assert!(engine.expire_unwritten_halt_into(id, transmission, deadline, &mut effects));
+    assert!(engine.expire_unwritten_motion_into(id, transmission, deadline, false, &mut effects));
     assert!(matches!(
         terminal_failure(&effects, id),
         Some(Error::Timeout { .. })

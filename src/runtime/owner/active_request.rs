@@ -7,6 +7,8 @@ use crate::Error;
 
 #[derive(Debug)]
 pub(super) struct ActiveRequest {
+    #[cfg(feature = "mcp")]
+    pub(super) timed_drive: bool,
     permit: AdmissionPermit,
     observer: TerminalSlot,
     summary: RequestSummary,
@@ -30,6 +32,8 @@ impl ActiveRequest {
             observer,
             summary,
             cancellation: None,
+            #[cfg(feature = "mcp")]
+            timed_drive: false,
         }
     }
 
@@ -44,6 +48,8 @@ impl ActiveRequest {
             observer,
             summary,
             cancellation,
+            #[cfg(feature = "mcp")]
+                timed_drive: _,
         } = self;
         drop(permit);
         drop(cancellation);

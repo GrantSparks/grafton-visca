@@ -22,6 +22,12 @@ same camera controls.
 | Manual-clock async executor (`ManualClockExecutor`, `LocalExecutor`) | `test-utils,async` |
 | Async scripted transport and deterministic clock/executor | `test-utils,async` |
 | VISCA camera simulator | `test-utils,runtime-tokio` |
+| [Embedded MCP or standalone stdio](mcp.md) | `mcp` (includes `runtime-tokio` and `schemars`) |
+| Loopback MCP over Streamable HTTP | `mcp-http` (includes `mcp`) |
+| MCP rehearsal without hardware | Add `test-utils` to either MCP feature |
+
+MCP was added after 2.0.0. Use a checkout for the
+[client and embedding guide](mcp.md) until the next release.
 
 `runtime-tokio` and `runtime-smol` each enable `async`. You can enable both
 and choose a runtime per session. The default `blocking` feature uses native
@@ -413,6 +419,12 @@ each STOP to its drive family in the guide for the optional lens controller
 and lists both encodings in the FR7 VISCA command list.
 [Sony lens-controller guide, §§4.6.4–4.6.6](https://pro.sony/s3/2023/11/15112624/Developer-Guide-for-3rd-Party-Lens-Controller_V1.00.pdf#page=19) ·
 [FR7 VISCA command list, p. 16](https://pro.sony/s3/2022/09/03065933/VISCA_Command_List_v4.pdf#page=16)
+
+Focus uses the same selection rule independently. On profiles with Push AF,
+a halt after a held Push AF press uses its matching release. A new continuous
+manual focus drive switches the owner back to the normal focus STOP.
+Both encodings share one focus reserve slot. A release is an applied-only
+STOP with the quick deadline and standard retry policy.
 
 Complete standard and high-resolution continuous zoom drive packets on FR7 require
 `AckThenCompletion`, including when sent through raw or downstream requests.

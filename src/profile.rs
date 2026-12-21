@@ -295,8 +295,7 @@ pub struct ProfileTimingBuilder {
 ///   outside `i32`, has no unit value.
 /// * units → degrees: `units ÷ scale` in `f32`.
 ///
-/// For example, with the PTZOptics G2 profile's 14.4 units per degree,
-/// `10.05°` is `145` units.
+/// For example, on a PTZOptics G2, `10°` is `142` pan units or `155` tilt units.
 ///
 /// Deserialization rejects a zero or non-finite scale.
 
@@ -515,23 +514,41 @@ pub(crate) enum CoordinateKind {
 }
 
 impl TargetPanTiltCoordinates {
+    // Derive offsets from the raw span before dividing or rounding either
+    // endpoint. Subtracting the displayed angles can change the last unit.
+    fn unit_ranges(self, kind: CoordinateKind) -> Result<[capabilities::CapabilityRange<i32>; 2]> {
+        let span = |range: capabilities::CapabilityRange<i32>| {
+            let span = range.max() - range.min();
+            capabilities::CapabilityRange::new(-span, span)
+        };
+        Ok(match kind {
+            CoordinateKind::Position => [self.pan_units, self.tilt_units],
+            CoordinateKind::Offset => [span(self.pan_units)?, span(self.tilt_units)?],
+        })
+    }
+
+    #[cfg(feature = "mcp")]
+    pub(crate) fn degree_ranges(
+        self,
+        kind: CoordinateKind,
+    ) -> Result<[std::ops::RangeInclusive<f32>; 2]> {
+        let [pan, tilt] = self.unit_ranges(kind)?;
+        Ok([
+            self.nominal_range(self.conversion.pan_degrees_to_units, pan),
+            self.nominal_range(self.conversion.tilt_degrees_to_units, tilt),
+        ])
+    }
+
     /// Converts a physical position or offset through the registered target's ranges.
     pub(crate) fn checked_units(
-        mut self,
+        self,
         position: crate::types::PanTiltPosition,
         kind: CoordinateKind,
     ) -> Result<crate::camera::PanTiltUnits> {
+        let [pan, tilt] = self.unit_ranges(kind)?;
         let names = match kind {
             CoordinateKind::Position => ["pan position", "tilt position"],
-            CoordinateKind::Offset => {
-                let span = |range: capabilities::CapabilityRange<i32>| {
-                    let span = range.max() - range.min();
-                    capabilities::CapabilityRange::<i32>::new(-span, span)
-                };
-                self.pan_units = span(self.pan_units)?;
-                self.tilt_units = span(self.tilt_units)?;
-                ["pan offset", "tilt offset"]
-            }
+            CoordinateKind::Offset => ["pan offset", "tilt offset"],
         };
         let convert =
             |parameter, degrees: f32, scale: f32, units: capabilities::CapabilityRange<i32>| {
@@ -564,13 +581,13 @@ impl TargetPanTiltCoordinates {
                 names[0],
                 position.pan.value(),
                 self.conversion.pan_degrees_to_units,
-                self.pan_units,
+                pan,
             )?,
             convert(
                 names[1],
                 position.tilt.value(),
                 self.conversion.tilt_degrees_to_units,
-                self.tilt_units,
+                tilt,
             )?,
         ))
     }
@@ -1451,31 +1468,10 @@ impl ProfileSpec {
             .is_some_and(|supported| supported.contains(axes))
     }
 
-    /// Fully validated STOP paths, with both zoom drive encodings when offered.
+    /// Fully validated STOP paths, including alternate zoom and focus encodings.
     #[cfg(any(feature = "blocking", feature = "async"))]
     pub(crate) fn stop_paths(&self) -> crate::stop_request::StopPaths {
-        use crate::command::semantics::StopCommand;
-        let mut paths = crate::stop_request::StopPaths::default();
-        for stop in StopCommand::ALL {
-            if stop.validate(self).is_err() {
-                continue;
-            }
-            let path = if *stop == StopCommand::Fr7ZoomHighResolutionStop {
-                &mut paths.zoom_high_resolution
-            } else if stop.axes() == AffectedAxes::PAN_TILT {
-                &mut paths.pan_tilt
-            } else if stop.axes() == AffectedAxes::ZOOM {
-                &mut paths.zoom
-            } else {
-                &mut paths.focus
-            };
-            // Alternative encodings of one axis share its reserve slot.
-            path.get_or_insert(*stop);
-        }
-        if paths.zoom.is_none() {
-            paths.zoom = paths.zoom_high_resolution.take();
-        }
-        paths
+        crate::stop_request::StopPaths::for_profile(self)
     }
 
     #[cfg(any(feature = "blocking", feature = "async"))]
@@ -2430,10 +2426,12 @@ mod tests {
                 {
                     assert_eq!(path.is_some(), request.is_some());
                     if let (Some(stop), Some(request)) = (path, request) {
-                        let request = request.expect("selected STOP prepares");
+                        let prepared = request.expect("selected STOP prepares");
+                        assert_eq!(prepared.alternate.is_some(), stop.alternate.is_some());
+                        let request = prepared.request;
                         assert_eq!(
                             request.context().motion.map(|motion| motion.axes),
-                            Some(stop.axes())
+                            Some(stop.primary.axes())
                         );
                         assert!(request.is_stop());
                     }
@@ -3422,16 +3420,21 @@ mod tests {
             words,
             nibbles,
         };
-        let ptzoptics_pan = axis([-170.0, 170.0], [0xF670, 0x0990], 4);
-        let ptzoptics_tilt = axis([-30.0, 90.0], [0xFE50, 0x0510], 4);
+        let g2_pan = axis([-2448.0 / 14.2, 2448.0 / 14.2], [0xF670, 0x0990], 4);
+        let g2_tilt = axis([-432.0 / 15.5, 1296.0 / 15.5], [0xFE50, 0x0510], 4);
         let fr7_pan = axis([-170.0, 170.0], [0x09CA7, 0xF6359], 5);
         // The BRC limits use exact wire words with approximate degree scales.
         let brc300_pan = axis([-35416.0 / 208.0, 35416.0 / 208.0], [0x08A58, 0xF75A8], 5);
         let brc300_tilt = axis([-6250.0 / 208.0, 18749.0 / 208.0], [0xE796, 0x493D], 4);
         let cases = [
-            (ProfileId::PtzOpticsG2, None, ptzoptics_pan, ptzoptics_tilt),
-            (ProfileId::PtzOpticsG3, None, ptzoptics_pan, ptzoptics_tilt),
-            (ProfileId::PtzOptics30x, None, ptzoptics_pan, ptzoptics_tilt),
+            (ProfileId::PtzOpticsG2, None, g2_pan, g2_tilt),
+            (
+                ProfileId::PtzOpticsG3,
+                None,
+                axis([-170.0, 170.0], [0xF670, 0x0990], 4),
+                axis([-30.0, 90.0], [0xFE50, 0x0510], 4),
+            ),
+            (ProfileId::PtzOptics30x, None, g2_pan, g2_tilt),
             (
                 ProfileId::SonyFr7,
                 None,

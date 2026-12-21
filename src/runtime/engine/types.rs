@@ -1,5 +1,5 @@
 //! Inert values crossing the deterministic protocol-engine boundary.
-use super::ZoomDriveFamily;
+use super::DriveFamily;
 use crate::protocol::{response::CameraErrorCode, sony::PayloadType};
 use crate::target::{PerTarget, TargetSlot};
 
@@ -38,7 +38,7 @@ impl EngineTurn {
 pub(crate) struct EncodedMessage {
     bytes: SmallVec<[u8; INLINE_BYTES]>,
     sony_read_only_payload: Option<PayloadType>,
-    zoom_drive_family: Option<ZoomDriveFamily>,
+    drive_family: Option<DriveFamily>,
 }
 
 impl EncodedMessage {
@@ -58,7 +58,7 @@ impl EncodedMessage {
         Ok(Self {
             bytes: SmallVec::from_slice(bytes),
             sony_read_only_payload: None,
-            zoom_drive_family: None,
+            drive_family: None,
         })
     }
 
@@ -85,7 +85,7 @@ impl EncodedMessage {
             Self {
                 bytes,
                 sony_read_only_payload: None,
-                zoom_drive_family: None,
+                drive_family: None,
             },
             result,
         ))
@@ -96,13 +96,13 @@ impl EncodedMessage {
         self
     }
 
-    pub(crate) fn with_zoom_drive_family(mut self, family: ZoomDriveFamily) -> Self {
-        self.zoom_drive_family = Some(family);
+    pub(crate) fn with_drive_family(mut self, family: DriveFamily) -> Self {
+        self.drive_family = Some(family);
         self
     }
 
-    pub(crate) const fn zoom_drive_family(&self) -> Option<ZoomDriveFamily> {
-        self.zoom_drive_family
+    pub(crate) const fn drive_family(&self) -> Option<DriveFamily> {
+        self.drive_family
     }
 
     /// Returns the inert wire bytes.

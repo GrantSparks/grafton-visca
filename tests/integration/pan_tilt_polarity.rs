@@ -51,12 +51,15 @@ fn table() -> Vec<Polarity> {
     use Raw::{Decreasing, Increasing};
 
     // The Sony-standard convention (R8): increasing raw pan is right and
-    // increasing raw tilt is up. The PTZOptics sources give degree ranges
-    // but no raw direction, so those rows follow it unverified
-    // (see "Known unverified facts" in docs/camera_profile_support.md).
+    // increasing raw tilt is up. Use it for PTZOptics models without
+    // direct evidence (see "Known unverified facts" in the profile guide).
     const STANDARD: &str = "Sony-standard raw axes; model source gives no direction (unverified)";
     vec![
-        polarity::<PtzOpticsG2>(Increasing, Increasing, STANDARD),
+        polarity::<PtzOpticsG2>(
+            Increasing,
+            Increasing,
+            "PT12X-NDI G2 image check (#1160): right and up as the raw words increase",
+        ),
         polarity::<PtzOpticsG3>(Increasing, Increasing, STANDARD),
         polarity::<PtzOptics30x>(Increasing, Increasing, STANDARD),
         polarity::<SonyFr7>(

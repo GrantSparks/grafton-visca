@@ -2132,7 +2132,6 @@ impl PushAfRelease {
 builtin_request! {
     PushAfRelease => PushAfRelease: AppliedOnly {
         size: 7,
-        policy: (Quick, Movement, User),
         wire: |_: &PushAfRelease| PushAF::Release,
     };
 }
@@ -2828,7 +2827,7 @@ mod tests {
             &crate::TargetRegistration::new(crate::IndividualCameraId::CAMERA_1, profile.clone()),
         )
         .expect("reachable relative offset");
-        assert_eq!(&wire(&request)[10..14], [15, 13, 7, 8]);
+        assert_eq!(&wire(&request)[10..14], [15, 13, 4, 6]);
         let conversion = profile.pan_tilt_coordinates().unwrap();
         let caps = profile.capabilities().pan_tilt.as_ref().expect("pan/tilt");
         let target =
@@ -3200,7 +3199,7 @@ mod tests {
         assert_eq!(
             wire(&standard_absolute),
             vec![
-                0x81, 0x01, 0x06, 0x02, 0x0C, 0x0A, 0x00, 0x00, 0x09, 0x00, 0x0F, 0x0F, 0x0B, 0x08,
+                0x81, 0x01, 0x06, 0x02, 0x0C, 0x0A, 0x00, 0x00, 0x08, 0x0E, 0x0F, 0x0F, 0x0B, 0x02,
                 0xFF,
             ]
         );
@@ -4451,7 +4450,7 @@ mod tests {
         assert_policy::<PushAfRelease>(
             7,
             CommandTimeoutClass::Quick,
-            CommandRetryClass::Movement,
+            CommandRetryClass::Standard,
             SubmissionClass::User,
         );
     }

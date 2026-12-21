@@ -18,7 +18,7 @@ import sys
 
 
 FORMAT_VERSION = 61
-ROOT_MODULES = frozenset("blocking async types command request raw wire config profiles capabilities operation error transport runtime observability tuning state_cache testing prelude".split())
+ROOT_MODULES = frozenset("blocking async types command request raw wire config profiles capabilities operation error transport runtime observability tuning state_cache testing prelude mcp".split())
 DOCUMENTATION_MODULES = frozenset(("architecture",))
 ROOT_MACROS = {"value": "proc_attribute", "value_enum": "proc_attribute", "ViscaInquiry": "proc_derive"}
 OLD_MODULES = frozenset("camera units profile session dynapi dyn_api runtime_adapters inquiry_conversions completion".split())

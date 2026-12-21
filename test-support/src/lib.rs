@@ -15,6 +15,9 @@ pub mod compile_fail;
 #[path = "../../src/test_support/generated.rs"]
 mod generated;
 pub use generated::bless_or_assert;
+/// Check Streamable HTTP responses independently of the MCP client.
+#[cfg(feature = "mcp-http")]
+pub use reqwest::Client as HttpClient;
 #[cfg(any(feature = "blocking", feature = "async"))]
 pub mod fake_camera;
 #[cfg(feature = "blocking")]

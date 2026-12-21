@@ -3,7 +3,7 @@
 //! Simulates Standard VISCA wire replies, per-camera command sockets, timing,
 //! cancellation and selected camera state without hardware. Power, pan/tilt
 //! absolute/home, zoom/focus direct, and the exposure, white-balance, image,
-//! noise-reduction, focus and USB-audio registers answered by inquiries change
+//! noise-reduction, menu display, focus and USB-audio registers change
 //! when their commands complete. Cancellation before completion applies nothing.
 //!
 //! Continuous drives, relative moves and preset motion do not change reported
@@ -33,7 +33,8 @@ use super::frames;
 use crate::{
     command::bytes::VISCA_TERMINATOR,
     transport::{AsyncTransport, HasTransportConfig, IoBounds, ReceiveOutcome},
-    types::{CommandSocketCount, UnitInterval},
+    types::{CommandSocketCount, RgbTuning, UnitInterval},
+    wire::WireValue,
     Error,
 };
 
@@ -117,6 +118,7 @@ impl std::fmt::Debug for ViscaCameraSimulator {
 struct CameraState {
     // Power and system
     power_on: bool,
+    menu_visible: bool,
 
     // Position
     pan_position: i16,
@@ -135,9 +137,14 @@ struct CameraState {
     gain_level: u8,
     gain_limit: u8,
     backlight_enabled: bool,
+    anti_flicker: u8,
 
     // White balance
     white_balance_mode: u8,
+    white_balance_sensitivity: u8,
+    // Gain and signed tuning are two interpretations of each wire register.
+    red_gain: u8,
+    blue_gain: u8,
     color_temperature: u16,
 
     // Image adjustments
@@ -145,6 +152,9 @@ struct CameraState {
     luminance: u8,
     saturation: u8,
     hue: u8,
+    gamma: u8,
+    sharpness: u8,
+    sharpness_mode: u8,
 
     // Image settings
     image_flip_vertical: bool,
@@ -172,6 +182,7 @@ impl Default for CameraState {
     fn default() -> Self {
         Self {
             power_on: true,
+            menu_visible: false,
             pan_position: 0,
             tilt_position: 0,
             zoom_position: 0x0000,
@@ -186,12 +197,19 @@ impl Default for CameraState {
             gain_level: 0x00,
             gain_limit: 0x07,
             backlight_enabled: false,
-            white_balance_mode: 0x00, // Auto
-            color_temperature: 3,     // VISCA value 3 = 2800K
+            anti_flicker: 0x00,
+            white_balance_mode: 0x00,        // Auto
+            white_balance_sensitivity: 0x01, // Normal
+            red_gain: RgbTuning::NEUTRAL.to_wire(),
+            blue_gain: RgbTuning::NEUTRAL.to_wire(),
+            color_temperature: 3, // VISCA value 3 = 2800K
             contrast: 0x09,
             luminance: 0x06,
             saturation: 0x07,
             hue: 0x07,
+            gamma: 0,
+            sharpness: 7,
+            sharpness_mode: 0x02, // Auto
             image_flip_vertical: false,
             image_flip_horizontal: false,
             noise_reduction_2d_mode: 0x02,
@@ -212,6 +230,7 @@ enum CommandEffect {
     CombinedFlip(u8),
     ToggleFocus,
     Power(bool),
+    MenuVisible(bool),
     Zoom(u16),
     Focus(u16),
     FocusNearLimit(u16),
@@ -224,12 +243,19 @@ enum CommandEffect {
     Gain(u8),
     GainLimit(u8),
     Backlight(bool),
+    AntiFlicker(u8),
     WhiteBalance(u8),
+    WhiteBalanceSensitivity(u8),
+    RedGain(u8),
+    BlueGain(u8),
     ColorTemperature(u16),
     Contrast(u8),
     Luminance(u8),
     Saturation(u8),
     Hue(u8),
+    Gamma(u8),
+    Sharpness(u8),
+    SharpnessMode(u8),
     VerticalFlip(bool),
     HorizontalFlip(bool),
     Noise2dMode(u8),
@@ -244,6 +270,9 @@ enum CommandEffect {
     AdjustShutter(Adjustment),
     AdjustBrightness(Adjustment),
     AdjustGain(Adjustment),
+    AdjustRedGain(Adjustment),
+    AdjustBlueGain(Adjustment),
+    AdjustSharpness(Adjustment),
     AdjustColorTemperature(Adjustment),
 }
 
@@ -255,6 +284,11 @@ enum Adjustment {
 }
 
 impl Adjustment {
+    fn adjust_byte(self, value: &mut u8, reset: u8, max: u8) {
+        *value = u8::try_from(self.apply((*value).into(), reset.into(), 0, max.into()))
+            .expect("adjustment stays in the register range");
+    }
+
     fn parse(byte: u8) -> Option<Self> {
         match byte {
             0x00 => Some(Self::Reset),
@@ -279,6 +313,7 @@ impl CommandEffect {
         let body = data.get(1..data.len().checked_sub(1)?)?;
         match body {
             [0x01, 0x06, 0x04] => Some(Self::PanTilt { pan: 0, tilt: 0 }),
+            [0x01, 0x06, 0x06, value @ (0x02 | 0x03)] => Some(Self::MenuVisible(*value == 0x02)),
             [0x01, 0x06, 0x02, _, _, positions @ ..] if positions.len() == 8 => {
                 let pan = decode_position(&positions[..4])?;
                 let tilt = decode_position(&positions[4..])?;
@@ -292,12 +327,19 @@ impl CommandEffect {
                 (0x00, [value @ (0x02 | 0x03)]) => Some(Self::Power(*value == 0x02)),
                 (0x3E, [value @ (0x02 | 0x03)]) => Some(Self::CompensationEnabled(*value == 0x02)),
                 (0x33, [value @ (0x02 | 0x03)]) => Some(Self::Backlight(*value == 0x02)),
+                (0x23, [value @ 0..=2]) => Some(Self::AntiFlicker(*value)),
                 (0x66, [value @ (0x02 | 0x03)]) => Some(Self::VerticalFlip(*value == 0x02)),
                 (0x61, [value @ (0x02 | 0x03)]) => Some(Self::HorizontalFlip(*value == 0x02)),
                 (0x38, [0x10]) => Some(Self::ToggleFocus),
                 (0xA4, [value @ 0x00..=0x03]) => Some(Self::CombinedFlip(*value)),
                 (0x39, [value]) => Some(Self::ExposureMode(*value)),
                 (0x35, [value]) => Some(Self::WhiteBalance(*value)),
+                (0xA9, [value @ 0..=2]) => Some(Self::WhiteBalanceSensitivity(*value)),
+                (0x43, value) => Some(Self::RedGain(decode_channel(value)?)),
+                (0x44, value) => Some(Self::BlueGain(decode_channel(value)?)),
+                (0x5B, [value @ 0..=4]) => Some(Self::Gamma(*value)),
+                (0x05, [value @ (0x02 | 0x03)]) => Some(Self::SharpnessMode(*value)),
+                (0x42, [0, 0, 0, value @ 0..=15]) => Some(Self::Sharpness(*value)),
                 (0x2C, [value]) => Some(Self::GainLimit(*value)),
                 (0x50, [value]) => Some(Self::Noise2dMode(*value)),
                 (0x53, [value]) => Some(Self::Noise2d(*value)),
@@ -348,6 +390,9 @@ impl CommandEffect {
                 (0x0A, [step]) => Some(Self::AdjustShutter(Adjustment::parse(*step)?)),
                 (0x0D, [step]) => Some(Self::AdjustBrightness(Adjustment::parse(*step)?)),
                 (0x0C, [step]) => Some(Self::AdjustGain(Adjustment::parse(*step)?)),
+                (0x03, [step]) => Some(Self::AdjustRedGain(Adjustment::parse(*step)?)),
+                (0x04, [step]) => Some(Self::AdjustBlueGain(Adjustment::parse(*step)?)),
+                (0x02, [step]) => Some(Self::AdjustSharpness(Adjustment::parse(*step)?)),
                 (0x20, [step]) => Some(Self::AdjustColorTemperature(Adjustment::parse(*step)?)),
                 _ => None,
             },
@@ -369,6 +414,7 @@ impl CommandEffect {
                 state.focus_mode = if state.focus_mode == 0x02 { 0x03 } else { 0x02 }
             }
             Self::Power(value) => state.power_on = value,
+            Self::MenuVisible(value) => state.menu_visible = value,
             Self::Zoom(value) => state.zoom_position = value,
             Self::Focus(value) => state.focus_position = value,
             Self::FocusNearLimit(value) => state.focus_near_limit = value,
@@ -381,12 +427,19 @@ impl CommandEffect {
             Self::Gain(value) => state.gain_level = value,
             Self::GainLimit(value) => state.gain_limit = value,
             Self::Backlight(value) => state.backlight_enabled = value,
+            Self::AntiFlicker(value) => state.anti_flicker = value,
             Self::WhiteBalance(value) => state.white_balance_mode = value,
+            Self::WhiteBalanceSensitivity(value) => state.white_balance_sensitivity = value,
+            Self::RedGain(value) => state.red_gain = value,
+            Self::BlueGain(value) => state.blue_gain = value,
             Self::ColorTemperature(value) => state.color_temperature = value,
             Self::Contrast(value) => state.contrast = value,
             Self::Luminance(value) => state.luminance = value,
             Self::Saturation(value) => state.saturation = value,
             Self::Hue(value) => state.hue = value,
+            Self::Gamma(value) => state.gamma = value,
+            Self::Sharpness(value) => state.sharpness = value,
+            Self::SharpnessMode(value) => state.sharpness_mode = value,
             Self::VerticalFlip(value) => state.image_flip_vertical = value,
             Self::HorizontalFlip(value) => state.image_flip_horizontal = value,
             Self::Noise2dMode(value) => state.noise_reduction_2d_mode = value,
@@ -406,25 +459,32 @@ impl CommandEffect {
                     u16::try_from(step.apply(i32::from(state.iris_position), 0, 0, 255))
                         .expect("adjustment stays in the register range")
             }
-            Self::AdjustShutter(step) => {
-                state.shutter_speed =
-                    u8::try_from(step.apply(i32::from(state.shutter_speed), 1, 0, 255))
-                        .expect("adjustment stays in the register range")
+            Self::AdjustShutter(step) => step.adjust_byte(&mut state.shutter_speed, 1, 255),
+            Self::AdjustBrightness(step) => step.adjust_byte(&mut state.brightness, 7, 255),
+            Self::AdjustGain(step) => step.adjust_byte(&mut state.gain_level, 0, 255),
+            Self::AdjustRedGain(step) => {
+                step.adjust_byte(&mut state.red_gain, RgbTuning::NEUTRAL.to_wire(), 255)
             }
-            Self::AdjustBrightness(step) => {
-                state.brightness = u8::try_from(step.apply(i32::from(state.brightness), 7, 0, 255))
-                    .expect("adjustment stays in the register range")
+            Self::AdjustBlueGain(step) => {
+                step.adjust_byte(&mut state.blue_gain, RgbTuning::NEUTRAL.to_wire(), 255)
             }
-            Self::AdjustGain(step) => {
-                state.gain_level = u8::try_from(step.apply(i32::from(state.gain_level), 0, 0, 255))
-                    .expect("adjustment stays in the register range")
-            }
+            Self::AdjustSharpness(step) => step.adjust_byte(&mut state.sharpness, 7, 15),
             Self::AdjustColorTemperature(step) => {
                 state.color_temperature =
                     u16::try_from(step.apply(i32::from(state.color_temperature), 3, 0, 255))
                         .expect("adjustment stays in the register range")
             }
         }
+    }
+}
+
+/// PTZOptics writes a tuning code in one byte, including codes 16..=20.
+/// A direct gain write uses two nibbles. Both inquiries return four nibbles.
+fn decode_channel(bytes: &[u8]) -> Option<u8> {
+    match bytes {
+        [0, 0, 0, code @ 0..=20] => Some(*code),
+        [0, 0, high @ 0..=15, low @ 0..=15] => Some(high << 4 | low),
+        _ => None,
     }
 }
 
@@ -805,6 +865,34 @@ impl ViscaCameraSimulator {
 
         // Parse inquiry type from command bytes.
         match (data.get(2), data.get(3)) {
+            (Some(0x06), Some(0x06)) => {
+                let status = if state.menu_visible { 0x02 } else { 0x03 };
+                Some(frames::inquiry_reply(&[status]))
+            }
+            // The anti-flicker setter uses 04 23, the inquiry uses 04 55.
+            (Some(0x04), Some(0x55)) => Some(frames::inquiry_reply(&[state.anti_flicker])),
+            (Some(0x04), Some(0xA9)) => {
+                Some(frames::inquiry_reply(&[state.white_balance_sensitivity]))
+            }
+            (Some(0x04), Some(0x43)) => Some(frames::inquiry_reply(&encode_position(
+                state.red_gain.into(),
+            ))),
+            (Some(0x04), Some(0x44)) => Some(frames::inquiry_reply(&encode_position(
+                state.blue_gain.into(),
+            ))),
+            (Some(0x04), Some(0x5B)) => Some(frames::inquiry_reply(&[state.gamma])),
+            (Some(0x04), Some(0x05)) => Some(frames::inquiry_reply(&[state.sharpness_mode])),
+            (Some(0x04), Some(0x42)) => Some(frames::inquiry_reply(&encode_position(
+                state.sharpness.into(),
+            ))),
+            (Some(0x04), Some(0x66)) => {
+                let status = if state.image_flip_vertical {
+                    0x02
+                } else {
+                    0x03
+                };
+                Some(frames::inquiry_reply(&[status]))
+            }
             // Power inquiry: 0x81 0x09 0x04 0x00 0xFF
             (Some(0x04), Some(0x00)) => {
                 let status = if state.power_on { 0x02 } else { 0x03 };
@@ -1484,6 +1572,17 @@ mod tests {
             (0x2C, &[5], &[5]),
             (0x33, &[2], &[2]),
             (0x35, &[4], &[4]),
+            (0xA9, &[2], &[2]),
+            // Gain uses two nibbles. Tuning uses one byte on the same
+            // register, even when the tuning code exceeds a nibble.
+            (0x43, &[0, 0, 0x0E, 0x09], &[0, 0, 0x0E, 0x09]),
+            (0x43, &[0, 0, 0, 0x14], &[0, 0, 1, 4]),
+            (0x44, &[0, 0, 1, 2], &[0, 0, 1, 2]),
+            (0x44, &[0, 0, 0, 0x11], &[0, 0, 1, 1]),
+            (0x5B, &[4], &[4]),
+            (0x05, &[3], &[3]),
+            (0x42, &[0, 0, 0, 15], &[0, 0, 0, 15]),
+            (0x66, &[2], &[2]),
             (0x20, &[1, 2], &[0x12]),
             (0xA2, &[0, 0, 0, 5], &[0, 0, 0, 5]),
             (0xA1, &[0, 0, 0, 4], &[0, 0, 0, 4]),
@@ -1526,6 +1625,32 @@ mod tests {
             .await,
             frames::inquiry_reply(&[0x03])
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn g2_steps_and_distinct_inquiry_opcodes_follow_completed_writes() {
+        let mut simulator = ViscaCameraSimulator::default();
+        complete(&mut simulator, &[0x81, 1, 4, 0x23, 1, 0xff]).await;
+        assert_eq!(
+            inquire(&mut simulator, &[0x81, 9, 4, 0x55, 0xff]).await,
+            [0x90, 0x50, 1, 0xff]
+        );
+        for display in [2, 3] {
+            complete(&mut simulator, &[0x81, 1, 6, 6, display, 0xff]).await;
+            assert_eq!(
+                inquire(&mut simulator, &[0x81, 9, 6, 6, 0xff]).await,
+                [0x90, 0x50, display, 0xff]
+            );
+        }
+        for (step, position, reset) in [(2, 0x42, 7), (3, 0x43, 10), (4, 0x44, 10)] {
+            for (action, expected) in [(2, reset + 1), (3, reset), (3, reset - 1), (0, reset)] {
+                complete(&mut simulator, &[0x81, 1, 4, step, action, 0xff]).await;
+                assert_eq!(
+                    inquire(&mut simulator, &[0x81, 9, 4, position, 0xff]).await,
+                    [0x90, 0x50, 0, 0, 0, expected, 0xff]
+                );
+            }
+        }
     }
 
     #[test]

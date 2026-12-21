@@ -105,6 +105,12 @@ pub(crate) mod profile_constants {
     /// command and inquiry family.
     pub const NO_SHARED_EXPOSURE_MODES: &[ExposureMode] = &[];
 
+    // Image measurements on five G2 heads (#1160). Dividing the nominal
+    // 14.4 units per degree by the observed turn factors (1.015 pan and
+    // 0.930 tilt) gives these family estimates to one decimal place.
+    pub const PTZ_OPTICS_G2_PAN_UNITS_PER_DEGREE: f32 = 14.2;
+    pub const PTZ_OPTICS_G2_TILT_UNITS_PER_DEGREE: f32 = 15.5;
+
     /// Documented `CAM_AFZone` values plus `Zone03`, which the PTZOptics G2
     /// bench accepts and reads back (2026-10-04, #795).
     pub const PTZ_OPTICS_G2_FOCUS_ZONES: &[FocusZone] = &[
@@ -151,34 +157,21 @@ builtin_profile_registry!(__define_builtin_profiles);
 mod tests {
     use super::*;
 
+    /// #1160 covers both G2 registrations, including the legacy PT30X.
     #[test]
-    fn test_ptzoptics_g2_capabilities() {
-        let spec = ProfileId::PtzOpticsG2.spec().expect("G2 profile");
-        let pan = spec.pan_tilt_geometry().expect("geometry");
-        assert!(pan.pan_range.contains(0));
-        assert!(pan.pan_range.contains(2448));
-        assert!(!pan.pan_range.contains(2449));
-        assert_eq!(pan.coordinates.pan_units(170.0), Some(2448));
-        assert_eq!(pan.coordinates.pan_degrees(2448), 170.0);
-    }
-
-    /// PTZOptics G2 bench facts remain source-backed runtime records.
-    #[test]
-    fn ptzoptics_g2_geometry_matches_bench_facts() {
-        let spec = ProfileId::PtzOpticsG2.spec().expect("G2 profile");
-        let caps = spec.capabilities();
-        let conversion = caps
-            .pan_tilt
-            .as_ref()
-            .expect("pan/tilt")
-            .geometry
-            .expect("geometry")
-            .coordinates;
-        let zoom = caps.zoom.as_ref().expect("zoom");
-        assert_eq!(conversion.pan_degrees_to_units(), 14.4);
-        assert_eq!(conversion.tilt_degrees_to_units(), 14.4);
-        assert_eq!(zoom.optical_max, 0x4000);
-        assert_eq!(zoom.digital_max, None);
+    fn ptzoptics_g2_geometry_matches_bench_facts() -> crate::Result<()> {
+        for id in [ProfileId::PtzOpticsG2, ProfileId::PtzOptics30x] {
+            let spec = id.spec()?;
+            let conversion = spec.pan_tilt_coordinates().expect("pan/tilt");
+            assert_eq!(conversion.pan_degrees_to_units(), 14.2);
+            assert_eq!(conversion.tilt_degrees_to_units(), 15.5);
+            // Independent wire coordinates for a 75° pan and a -16° tilt.
+            assert_eq!(conversion.pan_units(75.0), Some(1065));
+            assert_eq!(conversion.tilt_units(-16.0), Some(-248));
+            assert_eq!(conversion.pan_degrees(1065), 75.0);
+            assert_eq!(conversion.tilt_degrees(-248), -16.0);
+        }
+        Ok(())
     }
 
     /// The shared conversion retains half-away-from-zero rounding (#808).
@@ -186,10 +179,11 @@ mod tests {
     fn pan_tilt_helpers_round_half_away_from_zero_like_the_request_path() {
         let spec = ProfileId::PtzOpticsG2.spec().expect("G2 profile");
         let conversion = spec.pan_tilt_coordinates().expect("pan/tilt");
-        assert_eq!(conversion.pan_units(10.05), Some(145));
+        assert_eq!(conversion.pan_units(10.05), Some(143));
         assert_eq!(conversion.pan_units(0.05), Some(1));
         assert_eq!(conversion.pan_units(-0.05), Some(-1));
-        assert_eq!(conversion.tilt_units(-10.05), Some(-145));
+        assert_eq!(conversion.tilt_units(5.0), Some(78));
+        assert_eq!(conversion.tilt_units(-5.0), Some(-78));
     }
 
     /// #808: raw positions convert with each camera's own scale. The removed
@@ -218,7 +212,8 @@ mod tests {
         assert!((evi_up.tilt.value() - 90.0).abs() < 0.01, "{}", evi_up.tilt);
         assert!(position::<GenericVisca>(2880, -1440).is_err());
         let g2 = position::<PtzOpticsG2>(2448, 1296)?;
-        assert_eq!((g2.pan.value(), g2.tilt.value()), (170.0, 90.0));
+        assert!((g2.pan.value() - 172.3944).abs() < 0.0001);
+        assert!((g2.tilt.value() - 83.6129).abs() < 0.0001);
         Ok(())
     }
 

@@ -360,7 +360,7 @@ mod tests {
         let position = PanTiltPosition::from_degrees(10.0, -5.0).expect("finite position");
         assert_eq!(
             wire(&Absolute::new(position, SpeedLevel::Medium), &g2).expect("standard absolute"),
-            [0x81, 1, 6, 2, 12, 10, 0, 0, 9, 0, 0x0f, 0x0f, 0x0b, 8, 0xff]
+            [0x81, 1, 6, 2, 12, 10, 0, 0, 8, 0x0e, 0x0f, 0x0f, 0x0b, 2, 0xff]
         );
     }
 
