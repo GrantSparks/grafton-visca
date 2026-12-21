@@ -487,9 +487,9 @@ or closing a session alone gives no assurance of rest.
 
 ## Compatibility
 
-These optional features add a new public API after 2.0.0. Under
-[Semantic Versioning](https://semver.org/spec/v2.0.0.html) they call for
-a minor release (2.1.0 if shipped next). Existing applications can keep
+The optional MCP features are a backward-compatible addition in 2.1.0
+under [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+Existing applications can keep
 the default blocking build, async signatures and Rust 1.98.
 The shared motion owner treats Sony push autofocus release as a focus
 STOP. A halt can now release a held button on either native facade as

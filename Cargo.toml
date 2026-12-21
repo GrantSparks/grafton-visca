@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2.0.0"
+version = "2.1.0"
 authors = ["Grant Sparks <grant@grafton.ai>"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/GrantSparks/grafton-visca"
@@ -130,7 +130,7 @@ axum = { version = "0.8.9", optional = true, default-features = false, features 
 bytes = "1.11"
 flume = { version = "0.12", optional = true, default-features = false, features = ["select"] }
 smallvec = { version = "1.15", features = ["const_generics"] }
-grafton-visca-macros = { path = "grafton-visca-macros", version = "=2.0.0" }
+grafton-visca-macros = { path = "grafton-visca-macros", version = "=2.1.0" }
 tracing = { version = "0.1", optional = true }
 serde = { version = "1.0", features = ["derive", "rc"], optional = true }
 serde_json = { version = "1.0", optional = true }

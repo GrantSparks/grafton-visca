@@ -213,8 +213,8 @@ use matching versions:
 
 ```toml
 [dependencies]
-grafton-visca = "=2.0.0"
-grafton-visca-macros = "=2.0.0"
+grafton-visca = "=2.1.0"
+grafton-visca-macros = "=2.1.0"
 ```
 
 During a release, this macro crate is published and indexed before the

@@ -1,6 +1,6 @@
-# Releasing grafton-visca 2.0
+# Releasing grafton-visca
 
-This document is the source of truth for the 2.0 prerelease and final
+This document is the source of truth for the prerelease and final
 release. The workspace contains two crates, and publication is irreversible.
 Software release gates, the exact release tag, and CI on that exact release
 commit are required for every publication. Hardware smoke checks are optional
@@ -9,28 +9,27 @@ device inventory, run record or sign-off (#1008).
 
 ## Version and changelog
 
-1. Choose the release version. The stable release being prepared is `2.0.0`,
-   following `2.0.0-rc.3`. The first candidate was `2.0.0-rc.1`.
+1. Choose the release version. The next release is `2.1.0`, following `2.0.0`.
 2. Set `[workspace.package].version` in `Cargo.toml`; the macro crate inherits
    this value from the workspace.
 3. Pin the main crate's `grafton-visca-macros` dependency to the exact same
-   version (`=2.0.0` for this release).
+   version (`=2.1.0` for this release).
 4. Keep the root `Cargo.lock` ignored: this is a library workspace and release
    validation must work from a clean clone without a tracked lockfile. The
    validator checks both package manifests and the exact macro dependency with
    lockfile-independent `cargo metadata`. The publication workflow generates a
    checkout-local lockfile immediately before its locked package/publish
    commands.
-5. Keep the 2.0 notes under `## [Unreleased]` until the release commit is
+5. Keep the release notes under `## [Unreleased]` until the release commit is
    ready. Unreleased states the net change since the last published version
    (the newest `v<version>` tag), not the churn between candidates. At release
-   time, move them to `## [2.0.0] - YYYY-MM-DD` and
+   time, move them to `## [2.1.0] - YYYY-MM-DD` and
    restore an empty `Unreleased` heading. `validate-release.sh` requires an
    empty Unreleased section and the tag's dated heading first. Fold the notes
    from any unpublished dated section into Unreleased before the next cut.
 
 The public API job generates listings from the base and proposed source for
-`blocking`, `async` and `all-features`. Review the uploaded API diffs with
+`blocking`, `async`, `mcp`, `mcp-http` and `all-features`. Review the uploaded API diffs with
 the source and changelog before release. Listings stay in CI artifacts or
 `target/public-api/`; release tags preserve the source needed to regenerate
 them. See [Public API Snapshots](CONTRIBUTING.md#public-api-snapshots).
@@ -51,8 +50,8 @@ Maintainers may run a local hardware smoke check when useful. Keep its notes
 and captures private; no public hardware record is required for publication.
 See the [optional smoke-check guidance](docs/hardware_release_checklist.md).
 
-Release tags must not carry semver build metadata: `v2.0.0+meta` has exactly
-the same precedence as `v2.0.0`, so the validator refuses metadata-bearing tags
+Release tags must not carry semver build metadata: `v2.1.0+meta` has exactly
+the same precedence as `v2.1.0`, so the validator refuses metadata-bearing tags
 rather than allowing one release to be published under two identities.
 
 Validate only a committed, clean candidate. Do not validate a convenient
@@ -64,8 +63,8 @@ change-record check covers the release delta instead of comparing `main` with
 itself:
 
 ```sh
-release_tag=v2.0.0
-previous_release_tag=v2.0.0-rc.3
+release_tag=v2.1.0
+previous_release_tag=v2.0.0
 git fetch origin main --tags
 git switch --detach origin/main
 test -z "$(git status --porcelain=v1 --untracked-files=all)"
@@ -131,7 +130,7 @@ is visible.
 ## Paired downstream candidate validation
 
 The checked-in [downstream contract fixture](tests/fixtures/downstream_2_0/)
-checks the 2.0 API in public CI. For a release coordinated with a downstream
+checks the current API in public CI. For a release coordinated with a downstream
 consumer, also validate the exact pair of committed candidates. Keep private
 repository names, commit identifiers, CI links, commands and logs in private
 maintainer records. The public release record can report the result without
@@ -181,15 +180,15 @@ git fetch origin main --tags
 test "$(git rev-parse --verify origin/main^{commit})" = "$release_commit"
 git switch --detach "$release_commit"
 test -z "$(git status --porcelain=v1 --untracked-files=all)"
-bash .github/scripts/validate-release.sh v2.0.0 --test-package
-git tag -a v2.0.0 "$release_commit" -m "grafton-visca 2.0.0"
-git push origin v2.0.0
+bash .github/scripts/validate-release.sh v2.1.0 --test-package
+git tag -a v2.1.0 "$release_commit" -m "grafton-visca 2.1.0"
+git push origin v2.1.0
 ```
 
 Wait next for the CI run triggered by that **tag push** to complete
 successfully. A prior `main` run for the same commit is necessary but not
 sufficient: the tag run must report the exact workflow path,
-`.github/workflows/ci.yml`, `event=push`, `head_branch=v2.0.0`, and
+`.github/workflows/ci.yml`, `event=push`, `head_branch=v2.1.0`, and
 `head_sha=$release_commit`. Do not dispatch publication until that tag run is
 green. The publication workflow independently queries all pages of the Actions
 API and enforces the same exact tag-run identity before it can package either

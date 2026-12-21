@@ -15,16 +15,18 @@ inspect camera limits, plan a shot and verify a move by inquiry. Run
 `grafton-visca-mcp` over stdio or loopback HTTP, or mount it in a Rust
 `rmcp` host. It starts read-only and shares sessions across clients.
 [Rehearse with two simulated cameras](docs/mcp.md#rehearse-without-hardware)
-from a checkout. MCP was added after the 2.0.0 release.
+from a checkout. See the [2.1.0 notes](CHANGELOG.md#210---2026-12-21)
+for MCP and the [PTZOptics G2 calibration change](docs/camera_profile_support.md#ptzoptics-g2-pan-and-tilt-calibration).
 
 ## Quick start
 
-Add the crate to `Cargo.toml`. The default blocking API needs no async runtime.
+To try 2.1.0 before publication, point Cargo at a local checkout.
+The default blocking API needs no async runtime.
 Rust 1.98 or later is supported on Linux, macOS, and Windows.
 
 ```toml
 [dependencies]
-grafton-visca = "=2.0.0"
+grafton-visca = { path = "../grafton-visca", version = "=2.1.0" }
 ```
 
 Read power and zoom from a PTZOptics G2 over TCP. Replace `192.0.2.10` with
@@ -70,7 +72,7 @@ cargo run --example quickstart_async --features runtime-tokio -- 192.0.2.10
 `PtzOptics30x` covers the Gen-2 PT30X SDI/NDI models. `GenericVisca` provides
 a conservative set of shared VISCA commands. The table reflects model
 documentation and protocol tests. Hardware verification is limited for raw
-serial and Sony UDP. [Protocol sources](docs/visca_reference.md) · [2.0.0 release notes](CHANGELOG.md#200---2026-11-19)
+serial and Sony UDP. [Protocol sources](docs/visca_reference.md)
 
 For controls such as G2 focus lock or the FR7’s variable ND filter, a typed
 profile checks method availability at compile time. With a runtime-selected
@@ -84,6 +86,8 @@ command. [Controls by model](docs/camera_profile_support.md#built-in-controls)
 | Blocking TCP or UDP | `blocking` (default) |
 | Async TCP or UDP | `runtime-tokio` or `runtime-smol` |
 | Caller-provided async executor and transport | `async` |
+| Embedded MCP or standalone stdio server | `mcp` |
+| MCP over loopback Streamable HTTP | `mcp-http` |
 | RS-232/422 serial | `transport-serial` (blocking) or `transport-serial-tokio` (Tokio) |
 | Serialization, JSON Schema, TypeScript types | `serde`, `schemars`, `ts-rs`, respectively |
 | Scripted transports and other test helpers | `test-utils` |
