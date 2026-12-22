@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- CI and publication now use `actions/checkout` v7.0.1, and CI uploads artifacts
+  with `actions/upload-artifact` v7.0.2. Both actions declare Node.js 24.
+
 ## [2.1.0] - 2026-12-22
 
 MCP is opt-in. The default blocking build and Rust 1.98 minimum are unchanged.

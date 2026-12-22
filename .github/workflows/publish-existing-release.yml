@@ -40,7 +40,7 @@ jobs:
       # pins (see its "Toolchain pinning policy" comment). Publication must
       # package with the same compiler the release gates ran under; immutable
       # action commits keep the installer code from changing underneath it.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           ref: refs/tags/${{ github.event.inputs.release_tag }}
