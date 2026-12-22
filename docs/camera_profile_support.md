@@ -13,7 +13,7 @@ start with a JSON `ProfileSpec` and follow the [worked example](#worked-example-
 > genuinely new concept may add those, under a vendor-neutral name and with a
 > reviewed contract, in a change separate from the profile that first uses it.
 
-The [pull request checklist](../.github/pull_request_template.md) records this
+The [pull request checklist](https://github.com/GrantSparks/grafton-visca/blob/main/.github/pull_request_template.md) records this
 boundary. An additional model joins the same API; an encoding variant changes
 how an existing concept reaches its wire representation.
 

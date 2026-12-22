@@ -14,4 +14,4 @@ release notes or repository documentation.
 Describe software support through source-backed profile grants and automated
 protocol tests. A private smoke check does not establish a blanket hardware
 verification claim. The required software, downstream, tag, CI and package
-validation remains in [RELEASING.md](../RELEASING.md).
+validation remains in [RELEASING.md](https://github.com/GrantSparks/grafton-visca/blob/main/RELEASING.md).

@@ -171,7 +171,7 @@ semantic source of truth.
 
 ## Tooling release gates
 
-Follow the [candidate validation checklist in RELEASING.md](../RELEASING.md#candidate-validation).
+Follow the [candidate validation checklist in RELEASING.md](https://github.com/GrantSparks/grafton-visca/blob/main/RELEASING.md#candidate-validation).
 
 Serialization, schema, and TypeScript checks validate public data shapes only;
 they must not introduce a second protocol or semantic registry. Keep generated

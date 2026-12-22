@@ -56,6 +56,10 @@ exclude = [
 ]
 readme = "README.md"
 
+# Include the optional async, MCP, serial and testing APIs on docs.rs.
+[package.metadata.docs.rs]
+all-features = true
+
 [features]
 # The owner-backed blocking facade is the default. Async is independently
 # selectable, so applications may opt into either facade or both together.

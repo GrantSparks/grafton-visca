@@ -14,19 +14,20 @@ The optional [Model Context Protocol server](docs/mcp.md) lets clients
 inspect camera limits, plan a shot and verify a move by inquiry. Run
 `grafton-visca-mcp` over stdio or loopback HTTP, or mount it in a Rust
 `rmcp` host. It starts read-only and shares sessions across clients.
-[Rehearse with two simulated cameras](docs/mcp.md#rehearse-without-hardware)
-from a checkout. See the [2.1.0 notes](CHANGELOG.md#210---2026-12-21)
+[Install the server](docs/mcp.md#install-the-server) and
+[rehearse with two simulated cameras](docs/mcp.md#rehearse-without-hardware).
+See the [2.1.0 notes](CHANGELOG.md#210---2026-12-22)
 for MCP and the [PTZOptics G2 calibration change](docs/camera_profile_support.md#ptzoptics-g2-pan-and-tilt-calibration).
 
 ## Quick start
 
-To try 2.1.0 before publication, point Cargo at a local checkout.
+Add `grafton-visca` from crates.io to your `Cargo.toml`.
 The default blocking API needs no async runtime.
 Rust 1.98 or later is supported on Linux, macOS, and Windows.
 
 ```toml
 [dependencies]
-grafton-visca = { path = "../grafton-visca", version = "=2.1.0" }
+grafton-visca = "2.1.0"
 ```
 
 Read power and zoom from a PTZOptics G2 over TCP. Replace `192.0.2.10` with
