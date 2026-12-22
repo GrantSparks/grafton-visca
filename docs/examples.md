@@ -36,7 +36,7 @@ bash .github/scripts/test-all-features.sh
 
 Hardware smoke checks are optional and private. [Hardware guidance](hardware_release_checklist.md)
 
-Use the [gated hardware wire tests](../tests/integration/hardware_wire_rows_test.rs)
+Use the [gated hardware wire tests](https://github.com/GrantSparks/grafton-visca/blob/main/tests/integration/hardware_wire_rows_test.rs)
 for settings such as auto-exposure. The
 [read-only profile probe](camera_profile_support.md#3-collect-read-only-evidence)
 collects query and decoder candidates for evidence review.

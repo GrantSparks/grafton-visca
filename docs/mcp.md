@@ -9,10 +9,23 @@ The default is **read-only over stdio**. With `--control`, a client can move
 equipment, change settings and overwrite presets. Check the movement area
 and keep an independent means of stopping the camera available.
 
+## Install the server
+
+Install from crates.io with Rust 1.98 or later. This build supports stdio,
+loopback HTTP and the simulator used below.
+
+```sh
+cargo install grafton-visca --version 2.1.0 --locked --no-default-features --features mcp-http,test-utils --bin grafton-visca-mcp
+```
+
+For a stdio server without HTTP or simulation, use `--features mcp`.
+Run `grafton-visca-mcp --help` to list the available options.
+
 ## Rehearse without hardware
 
-Run this from a checkout with Rust 1.98 or later. The process waits for MCP
-messages on stdin. Connect a stdio client to it or use the client config below.
+Run `grafton-visca-mcp --simulate --control` after installation. The process
+waits for MCP messages on stdin. Connect a stdio client to it or use the
+client config below. From a source checkout, run the equivalent command.
 
 ```sh
 cargo run --no-default-features --features mcp,test-utils --bin grafton-visca-mcp -- --simulate --control
@@ -24,6 +37,8 @@ ignores live camera environment defaults and refuses to combine `--simulate`
 with any `--camera`. Use `--name` once per simulated camera.
 
 For two independent cameras over Streamable HTTP, run
+`grafton-visca-mcp --simulate --name lectern --name wide --control --http 127.0.0.1:8078`.
+The checkout equivalent is
 
 ```sh
 cargo run --no-default-features --features mcp-http,test-utils --bin grafton-visca-mcp -- \
@@ -86,7 +101,8 @@ only.
 
 ### Launch from a stdio client
 
-Build once with `cargo build --no-default-features --features mcp,test-utils --bin grafton-visca-mcp`.
+Use the installed server or build it from a checkout with
+`cargo build --no-default-features --features mcp,test-utils --bin grafton-visca-mcp`.
 For clients using an `mcpServers` launch configuration, substitute the absolute
 path to the binary. Stdout carries only MCP traffic. Usage and diagnostics
 go to stderr.

@@ -437,7 +437,7 @@ hand-edit a matrix. The wire golden uses the same variable. Blessing deliberatel
 fails after writing and is refused under `CI`: inspect the diff and rerun with
 the variable unset.
 
-The [PR template](.github/pull_request_template.md) holds the general and
+The [PR template](https://github.com/GrantSparks/grafton-visca/blob/main/.github/pull_request_template.md) holds the general and
 camera-profile checklists.
 
 ## Testing
@@ -756,7 +756,7 @@ pub fn return_home(
    - Safety considerations (if applicable)
    - Testing performed
 
-4. **Checklist**: Complete the [pull request template](.github/pull_request_template.md),
+4. **Checklist**: Complete the [pull request template](https://github.com/GrantSparks/grafton-visca/blob/main/.github/pull_request_template.md),
    including its camera-profile section when applicable. It is the single
    maintained checklist for validation, documentation and source evidence.
 
@@ -769,7 +769,7 @@ pub fn return_home(
 
 Releases use a two-crate prerelease/final publish sequence because the main crate
 depends on the same-version `grafton-visca-macros` package. Follow
-[RELEASING.md](RELEASING.md) for versioning, changelog
+[RELEASING.md](https://github.com/GrantSparks/grafton-visca/blob/main/RELEASING.md) for versioning, changelog
 finalization, validation, tagging, crates.io index verification, and recovery if
 the macro package publishes but the main package does not. Never create a
 release tag from a commit that has not passed the complete matrix — public
