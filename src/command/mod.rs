@@ -395,7 +395,7 @@ mod tests {
         let cases = [
             (
                 "red tuning direct",
-                "81 01 04 43 00 00 00",
+                "81 0A 01 12",
                 super::test_wire_bytes(
                     &RedTuningCommand::new(RgbTuning::NEUTRAL),
                     CameraId::CAMERA_1,
@@ -404,7 +404,7 @@ mod tests {
             ),
             (
                 "blue tuning direct",
-                "81 01 04 44 00 00 00",
+                "81 0A 01 13",
                 super::test_wire_bytes(
                     &BlueTuningCommand::new(RgbTuning::NEUTRAL),
                     CameraId::CAMERA_1,
@@ -412,7 +412,7 @@ mod tests {
                 .unwrap(),
             ),
             (
-                "red gain direct (shares 04 43 with red tuning)",
+                "red gain direct",
                 "81 01 04 43 00 00",
                 super::test_wire_bytes(
                     &RedGain::SetValue(RgbGain::new(0x00).unwrap()),
@@ -421,7 +421,7 @@ mod tests {
                 .unwrap(),
             ),
             (
-                "blue gain direct (shares 04 44 with blue tuning)",
+                "blue gain direct",
                 "81 01 04 44 00 00",
                 super::test_wire_bytes(
                     &BlueGain::SetValue(RgbGain::new(0x00).unwrap()),
@@ -431,7 +431,7 @@ mod tests {
             ),
             (
                 "NDI mode",
-                "81 0B 01 01 01",
+                "81 0B 01 01",
                 super::test_wire_bytes(&SetNdiQuality::new(NdiQuality::High), CameraId::CAMERA_1)
                     .unwrap(),
             ),

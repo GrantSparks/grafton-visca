@@ -6,8 +6,8 @@
 //! it.
 //!
 //! **WARNING: the motion tests physically move the camera and the settings
-//! tests briefly change image, focus and exposure settings.** Every test is
-//! ignored by default.
+//! tests briefly change image, focus, exposure and white-balance tuning
+//! settings.** Every test is ignored by default.
 //!
 //! Gating, in order, for every test:
 //! 1. `#[ignore]`: the test runs only with `--ignored`.
@@ -35,14 +35,19 @@
 //! | `hw05_absolute_pan_tilt_small_offset` | `81 01 06 02 01 01 <pan x4> <tilt x4> FF` |
 //! | `hw05_shutter_round_trip` | `81 09 04 39 FF`, `81 01 04 39 0A FF` (only when the mode has no settable shutter) and its restore, `81 01 04 4A 00 00 0p 0q FF` for two previously observed codes, `81 09 04 4A FF` |
 //! | `hw05_tilt_polarity` | `81 01 06 01 01 01 03 01 FF` (up), `81 01 06 01 01 01 03 02 FF` (down), `81 01 06 01 <vv> <ww> 03 03 FF` (stop), `81 09 06 12 FF` |
+//! | `hw05_tuning_round_trip` | `81 0A 01 12/13 pq FF`, `81 09 04 12/13 FF` and `81 09 04 43/44 FF` |
 //!
 //! Safety rules the tests keep:
 //! - No preset set/reset, power, menu, settings save, limit set, IR/address,
 //!   USB/NDI audio, tally, multicast/NDI quality, flip/mirror, picture-effect
-//!   SET, white-balance or AF-sensitivity request is ever issued. No home,
+//!   SET or AF-sensitivity request is ever issued. No home,
 //!   reset or relative move is issued either. The only exposure-mode change is
 //!   `hw05_shutter_round_trip` selecting shutter priority, which its guard
 //!   reverts.
+//! - Only `hw05_tuning_round_trip` writes white balance. It changes one
+//!   tuning channel at a time and restores it before testing the other.
+//!   Gains are read-only and the white-balance mode stays unchanged. NDI
+//!   presets can overwrite encoder settings that VISCA cannot restore.
 //! - Motion tests drive only through one absolute pan/tilt target (slowest
 //!   speed the API allows), absolute zoom targets, or (`hw05_tilt_polarity`
 //!   only) `move_direction` up or down at pan speed 1 and tilt speed 1 with
@@ -76,6 +81,13 @@
 //!   -- --ignored --nocapture --test-threads=1 --exact hardware_wire_rows_test::hw05_shutter_round_trip
 //! ```
 //!
+//! The tuning check alone (settings, no motion). Use Auto white balance and
+//! select `ptzoptics_30x` for a legacy G2 30X.
+//! ```sh
+//! VISCA_CAMERA_IP=192.0.2.10 VISCA_PROFILE=ptzoptics_g2 VISCA_HW_ALLOW_SETTINGS=1 \
+//!   cargo test --test integration -- --ignored --nocapture --exact hardware_wire_rows_test::hw05_tuning_round_trip
+//! ```
+//!
 //! The G2 tilt polarity row alone (motion; watch the camera and confirm the
 //! direction when the `OPERATOR` line asks):
 //! ```sh
@@ -103,8 +115,8 @@ use grafton_visca::{
     request::{InquiryRetryClass, Request},
     types::{
         AffectedAxes, CameraId, Degrees, ExposureMode, FocusZone, IdleWait, NoiseReduction2D,
-        NoiseReduction2DMode, NoiseReduction3D, PanSpeed, PanTiltDirection, PanTiltUnits,
-        ShutterSpeed, SpeedLevel, TiltSpeed, UnitInterval, ZoomDomain, ZoomPosition,
+        NoiseReduction2DMode, NoiseReduction3D, PanSpeed, PanTiltDirection, PanTiltUnits, RgbGain,
+        RgbTuning, ShutterSpeed, SpeedLevel, TiltSpeed, UnitInterval, ZoomDomain, ZoomPosition,
     },
     Error,
 };
@@ -1517,5 +1529,186 @@ fn tilt_polarity_body(camera: &Camera<AnyProfile>, hw: &Hw) -> Result<Checks, Er
         "OPERATOR: confirm the camera physically tilted up during the UP drive and down during \
          the DOWN drive (positive tilt is up)"
     );
+    Ok(checks)
+}
+
+// ---------------------------------------------------------------------------
+// HW-05.8: PTZOptics tuning and gain isolation (settings)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ColorSettings {
+    red_tuning: RgbTuning,
+    blue_tuning: RgbTuning,
+    red_gain: RgbGain,
+    blue_gain: RgbGain,
+}
+
+fn read_color_settings(camera: &Camera<AnyProfile>) -> Result<ColorSettings, Error> {
+    let wb = camera.white_balance();
+    Ok(ColorSettings {
+        red_tuning: wb.red_tuning()?,
+        blue_tuning: wb.blue_tuning()?,
+        red_gain: wb.red_gain()?,
+        blue_gain: wb.blue_gain()?,
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Channel {
+    Red,
+    Blue,
+}
+
+/// Armed before the first write. Taking the original before restoring it
+/// prevents a second attempt if a restore returns an unconfirmed error.
+struct TuningGuard<'a> {
+    camera: &'a Camera<AnyProfile>,
+    hw: &'a Hw,
+    channel: Channel,
+    original: Option<RgbTuning>,
+}
+
+impl TuningGuard<'_> {
+    fn set(&self, level: RgbTuning) -> Result<(), Error> {
+        hw!(
+            self.hw,
+            "tuning.{:?}.target={}",
+            self.channel,
+            level.value()
+        );
+        let wb = self.camera.white_balance();
+        let result = match self.channel {
+            Channel::Red => wb.set_red_tuning(level),
+            Channel::Blue => wb.set_blue_tuning(level),
+        };
+        observe(self.hw, "tuning.set", &result);
+        result?;
+        sleep(SETTLE_DELAY);
+        Ok(())
+    }
+
+    fn restore(&mut self) -> Result<ColorSettings, Error> {
+        let Some(level) = self.original.take() else {
+            return read_color_settings(self.camera);
+        };
+        hw!(self.hw, "restore.tuning.{:?}", self.channel);
+        let result = self.set(level);
+        // Even if the restore command failed, report what the camera now holds.
+        let restored = read_color_settings(self.camera);
+        observe(self.hw, "RESTORED color", &restored);
+        result?;
+        restored
+    }
+}
+
+impl Drop for TuningGuard<'_> {
+    fn drop(&mut self) {
+        if self.original.is_some() {
+            let _ = self.restore();
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn hw05_tuning_round_trip() {
+    use grafton_visca::command::white_balance::{
+        BlueGainInquiry, BlueTuningInquiry, RedGainInquiry, RedTuningInquiry, SetBlueTuning,
+        SetRedTuning,
+    };
+
+    let hw = Hw::new();
+    let Some(ip) = settings_gate(&hw, "hw05_tuning_round_trip") else {
+        return;
+    };
+
+    // A gain below 21 can also decode as a valid trim. Check the addresses
+    // before relying on the original readings for restoration (#1161).
+    let target = CameraId::CAMERA_1;
+    for (inquiry, register) in [
+        (encode(&RedTuningInquiry, target), 0x12),
+        (encode(&BlueTuningInquiry, target), 0x13),
+        (encode(&RedGainInquiry, target), 0x43),
+        (encode(&BlueGainInquiry, target), 0x44),
+    ] {
+        assert_eq!(
+            inquiry.expect("color inquiry"),
+            [0x81, 9, 4, register, 0xff]
+        );
+    }
+    // Refuse to touch hardware if a test or restore could write gain.
+    for (code, level) in (0..=0x14).zip(-10..=10) {
+        let trim = RgbTuning::new(level).expect("valid trim");
+        assert_eq!(
+            encode(&SetRedTuning::new(trim), target).expect("red tuning"),
+            [0x81, 0x0a, 1, 0x12, code, 0xff]
+        );
+        assert_eq!(
+            encode(&SetBlueTuning::new(trim), target).expect("blue tuning"),
+            [0x81, 0x0a, 1, 0x13, code, 0xff]
+        );
+    }
+
+    let session = open_session(&hw, &ip);
+    let outcome = tuning_body(session.camera(), &hw);
+    close_session(&hw, session);
+    outcome.expect("tuning round trip").assert_all();
+}
+
+fn tuning_body(camera: &Camera<AnyProfile>, hw: &Hw) -> Result<Checks, Error> {
+    let mut checks = Checks::default();
+    // Read all four values before attempting either write.
+    let original = read_color_settings(camera);
+    observe(hw, "original.color", &original);
+    let original = original?;
+    for (channel, start) in [
+        (Channel::Red, original.red_tuning),
+        (Channel::Blue, original.blue_tuning),
+    ] {
+        // Both levels differ from the original. The second needs a whole
+        // byte on the wire (0x10 or 0x14), even when starting at +6.
+        let low = if start == RgbTuning::NEUTRAL {
+            RgbTuning::new(-1)?
+        } else {
+            RgbTuning::NEUTRAL
+        };
+        let high = if start.value() == 6 {
+            RgbTuning::MAX
+        } else {
+            RgbTuning::new(6)?
+        };
+        let mut guard = TuningGuard {
+            camera,
+            hw,
+            channel,
+            original: Some(start),
+        };
+        let mut matched = true;
+        for level in [low, high] {
+            guard.set(level)?;
+            let mut expected = original;
+            match channel {
+                Channel::Red => expected.red_tuning = level,
+                Channel::Blue => expected.blue_tuning = level,
+            }
+            let actual = read_color_settings(camera);
+            observe(hw, "tuning.readback", &actual);
+            matched = actual? == expected;
+            checks.check(
+                hw,
+                format!("{channel:?}_only_tuning_changed_{}", level.value()),
+                matched,
+            );
+            if !matched {
+                break;
+            }
+        }
+        let unchanged = guard.restore()? == original;
+        checks.check(hw, format!("{channel:?}_restored"), unchanged);
+        if !matched || !unchanged {
+            break;
+        }
+    }
     Ok(checks)
 }

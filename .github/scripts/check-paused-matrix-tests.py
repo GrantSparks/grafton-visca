@@ -21,6 +21,7 @@ SUITES = {
     "issue_553_owner_motion": "paused",
     "issue_565_transport_faults": "",
     "issue_566_retry_recovery": "",
+    "issue_617_noun_behavior": "ptzoptics",
     "issue_631_runtime_tuning": "paused",
     "issue_777_operation_observation": "",
     "issue_778_control_reserve": "paused",

@@ -35,7 +35,7 @@ forward_request!(SetSensitivity, white_balance_wire::AWBSensitivityCommand, Plai
 pub struct SensitivityInquiry;
 forward_inquiry!(SensitivityInquiry, inquiry_structs::AutoWhiteBalanceSensitivityInquiry; inquiry_structs::AutoWhiteBalanceSensitivityInquiry);
 
-/// Request set red tuning.
+/// Sets the red trim for Auto, One Push and VAR (color temperature) white balance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SetRedTuning {
     level: types::RgbTuning,
@@ -54,7 +54,7 @@ impl SetRedTuning {
 }
 forward_request!(SetRedTuning, color::RedTuningCommand, Plain, rows = [RedTuning]; |request| color::RedTuningCommand::new(request.level));
 
-/// Request set blue tuning.
+/// Sets the blue trim for Auto, One Push and VAR (color temperature) white balance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SetBlueTuning {
     level: types::RgbTuning,
@@ -114,27 +114,27 @@ impl SetColorTemperature {
 }
 forward_request!(SetColorTemperature, color::ColorTemperature, Plain, rows = [ColorTemperatureDirect]; |request| color::ColorTemperature::SetTemperature(request.temperature));
 
-/// Read red gain.
+/// Reads the stored red gain used in Manual white balance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RedGainInquiry;
 forward_inquiry!(RedGainInquiry, inquiry_structs::RedGainInquiry; inquiry_structs::RedGainInquiry);
 
-/// Request red gain reset.
+/// Resets the red gain used in Manual white balance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RedGainReset;
 forward_request!(RedGainReset, color::RedGain, Plain, rows = [RedGainReset]; color::RedGain::Reset);
 
-/// Request red gain up.
+/// Increases the red gain used in Manual white balance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RedGainUp;
 forward_request!(RedGainUp, color::RedGain, Plain, rows = [RedGainUp]; color::RedGain::Up);
 
-/// Request red gain down.
+/// Decreases the red gain used in Manual white balance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RedGainDown;
 forward_request!(RedGainDown, color::RedGain, Plain, rows = [RedGainDown]; color::RedGain::Down);
 
-/// Request set red gain.
+/// Sets the red gain used in Manual white balance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SetRedGain {
     gain: types::RgbGain,
@@ -153,27 +153,27 @@ impl SetRedGain {
 }
 forward_request!(SetRedGain, color::RedGain, Plain, rows = [RedGainDirect]; |request| color::RedGain::SetValue(request.gain));
 
-/// Read blue gain.
+/// Reads the stored blue gain used in Manual white balance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlueGainInquiry;
 forward_inquiry!(BlueGainInquiry, inquiry_structs::BlueGainInquiry; inquiry_structs::BlueGainInquiry);
 
-/// Request blue gain reset.
+/// Resets the blue gain used in Manual white balance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlueGainReset;
 forward_request!(BlueGainReset, color::BlueGain, Plain, rows = [BlueGainReset]; color::BlueGain::Reset);
 
-/// Request blue gain up.
+/// Increases the blue gain used in Manual white balance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlueGainUp;
 forward_request!(BlueGainUp, color::BlueGain, Plain, rows = [BlueGainUp]; color::BlueGain::Up);
 
-/// Request blue gain down.
+/// Decreases the blue gain used in Manual white balance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlueGainDown;
 forward_request!(BlueGainDown, color::BlueGain, Plain, rows = [BlueGainDown]; color::BlueGain::Down);
 
-/// Request set blue gain.
+/// Sets the blue gain used in Manual white balance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SetBlueGain {
     gain: types::RgbGain,
@@ -192,12 +192,12 @@ impl SetBlueGain {
 }
 forward_request!(SetBlueGain, color::BlueGain, Plain, rows = [BlueGainDirect]; |request| color::BlueGain::SetValue(request.gain));
 
-/// Read red tuning.
+/// Reads the red trim for Auto, One Push and VAR (color temperature) white balance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RedTuningInquiry;
 forward_inquiry!(RedTuningInquiry, inquiry_structs::RedTuningInquiry; inquiry_structs::RedTuningInquiry);
 
-/// Read blue tuning.
+/// Reads the blue trim for Auto, One Push and VAR (color temperature) white balance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlueTuningInquiry;
 forward_inquiry!(BlueTuningInquiry, inquiry_structs::BlueTuningInquiry; inquiry_structs::BlueTuningInquiry);

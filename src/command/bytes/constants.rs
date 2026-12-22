@@ -336,7 +336,7 @@ pub mod white_balance {
 
 /// Color commands.
 pub mod color {
-    use super::{concat, COMMAND};
+    use super::{COMMAND, INQUIRY};
 
     /// Red gain step prefix.
     pub const RED_GAIN_STEP: [u8; 3] = [COMMAND, 0x04, 0x03];
@@ -344,13 +344,15 @@ pub mod color {
     shared_register! {
         /// Red gain direct prefix, followed by `0p 0q`.
         RED_GAIN_DIRECT [0x00, 0x00],
-        /// Red gain inquiry (also read as red tuning).
+        /// Red gain inquiry.
         RED_GAIN_INQUIRY = [0x04, 0x43];
     }
 
-    /// Red tuning prefix on the red gain opcode, followed by the whole tuning
-    /// code in one byte (the reference's color-tuning erratum).
-    pub const RED_TUNING_DIRECT: [u8; 6] = concat(&[&RED_GAIN_DIRECT, &[0x00]]);
+    /// PTZOptics red tuning prefix, followed by one byte in `0x00..=0x14`.
+    pub const RED_TUNING_DIRECT: [u8; 3] = [0x0A, 0x01, 0x12];
+
+    /// PTZOptics red tuning inquiry.
+    pub const RED_TUNING_INQUIRY: [u8; 3] = [INQUIRY, 0x04, 0x12];
 
     /// Blue gain step prefix.
     pub const BLUE_GAIN_STEP: [u8; 3] = [COMMAND, 0x04, 0x04];
@@ -358,13 +360,15 @@ pub mod color {
     shared_register! {
         /// Blue gain direct prefix, followed by `0p 0q`.
         BLUE_GAIN_DIRECT [0x00, 0x00],
-        /// Blue gain inquiry (also read as blue tuning).
+        /// Blue gain inquiry.
         BLUE_GAIN_INQUIRY = [0x04, 0x44];
     }
 
-    /// Blue tuning prefix on the blue gain opcode, followed by the whole
-    /// tuning code in one byte.
-    pub const BLUE_TUNING_DIRECT: [u8; 6] = concat(&[&BLUE_GAIN_DIRECT, &[0x00]]);
+    /// PTZOptics blue tuning prefix, followed by one byte in `0x00..=0x14`.
+    pub const BLUE_TUNING_DIRECT: [u8; 3] = [0x0A, 0x01, 0x13];
+
+    /// PTZOptics blue tuning inquiry.
+    pub const BLUE_TUNING_INQUIRY: [u8; 3] = [INQUIRY, 0x04, 0x13];
 
     shared_register! {
         /// Color temperature register: steps and the direct `0p 0q` value share
@@ -562,7 +566,7 @@ pub mod streaming {
     pub const MULTICAST: [u8; 3] = [0x0B, 0x01, 0x23];
 
     /// NDI quality prefix, followed by the quality byte.
-    pub const NDI_QUALITY: [u8; 3] = [0x0B, 0x01, 0x01];
+    pub const NDI_QUALITY: [u8; 2] = [0x0B, 0x01];
 
     /// USB audio (UAC) register: the command appends on (`02`) / off (`03`)
     /// and the inquiry is the bare register.

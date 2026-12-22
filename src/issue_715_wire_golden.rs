@@ -407,8 +407,6 @@ fn assert_shared_register_selectors(inventory: &WireInventory) {
             }
             let pair = (*owner, *sibling);
             let alias = [
-                (BuiltinCommand::RedGainDirect, BuiltinCommand::RedTuning),
-                (BuiltinCommand::BlueGainDirect, BuiltinCommand::BlueTuning),
                 (
                     BuiltinCommand::ExposureCompensationUp,
                     BuiltinCommand::Fr7AeLevelUp,
@@ -428,8 +426,6 @@ fn assert_shared_register_selectors(inventory: &WireInventory) {
             ]
             .contains(&pair)
                 || [
-                    (BuiltinCommand::RedTuning, BuiltinCommand::RedGainDirect),
-                    (BuiltinCommand::BlueTuning, BuiltinCommand::BlueGainDirect),
                     (
                         BuiltinCommand::Fr7AeLevelUp,
                         BuiltinCommand::ExposureCompensationUp,

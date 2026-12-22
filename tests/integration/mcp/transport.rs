@@ -186,6 +186,11 @@ async fn rehearsal_answers_every_advertised_inquiry_and_reads_back_camera_settin
         assert_eq!(reading["property"], key);
         assert_eq!(reading["value"], value, "{group}.{key}");
     }
+    // Both gains must survive subsequent tuning changes.
+    for (key, gain) in [("red_gain", 238), ("blue_gain", 65)] {
+        let args = json!({"group":"white_balance", "property":key});
+        assert_eq!(call(&client, "visca_read", args).await["value"], gain);
+    }
     server.shutdown().await.unwrap();
     session.close().await.unwrap();
 }

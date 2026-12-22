@@ -105,28 +105,28 @@ mod tests {
         NdiQuality,
         test_ndi_quality_high_encoding,
         SetNdiQuality::new(NdiQuality::High),
-        &[0x81, 0x0B, 0x01, 0x01, 0x01, VISCA_TERMINATOR]
+        &[0x81, 0x0B, 0x01, 0x01, VISCA_TERMINATOR]
     );
 
     visca_test!(
         NdiQuality,
         test_ndi_quality_medium_encoding,
         SetNdiQuality::new(NdiQuality::Medium),
-        &[0x81, 0x0B, 0x01, 0x01, 0x02, VISCA_TERMINATOR]
+        &[0x81, 0x0B, 0x01, 0x02, VISCA_TERMINATOR]
     );
 
     visca_test!(
         NdiQuality,
         test_ndi_quality_low_encoding,
         SetNdiQuality::new(NdiQuality::Low),
-        &[0x81, 0x0B, 0x01, 0x01, 0x03, VISCA_TERMINATOR]
+        &[0x81, 0x0B, 0x01, 0x03, VISCA_TERMINATOR]
     );
 
     visca_test!(
         NdiQuality,
         test_ndi_quality_off_encoding,
         SetNdiQuality::new(NdiQuality::Off),
-        &[0x81, 0x0B, 0x01, 0x01, 0x04, VISCA_TERMINATOR]
+        &[0x81, 0x0B, 0x01, 0x04, VISCA_TERMINATOR]
     );
 
     visca_test!(

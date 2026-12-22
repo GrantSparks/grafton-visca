@@ -838,14 +838,16 @@ macro_rules! noun_table {
             /// does not independently establish white-balance quality.
             plain [OnePush] one_push() -> command::white_balance::OnePush where HasOnePushWhiteBalance
                 = [command::white_balance::OnePush];
-            /// Sets red-channel white-balance tuning.
+            /// Sets red-channel tuning for Auto, One Push and VAR (color temperature)
+            /// white balance. This leaves the stored manual gain unchanged.
             ///
             /// `RgbTuning` is a signed adjustment level in `-10..=10`, with zero neutral.
             /// The selected profile's `WhiteBalanceCaps::rgb_tuning.red` range supplies
             /// this channel's supported domain; the level is not a Kelvin offset.
             plain [SetRedTuning] set_red_tuning(level: types::RgbTuning) -> command::white_balance::SetRedTuning where HasRgbTuning
                 = [command::white_balance::SetRedTuning::new(level)];
-            /// Sets blue-channel white-balance tuning.
+            /// Sets blue-channel tuning for Auto, One Push and VAR (color temperature)
+            /// white balance. This leaves the stored manual gain unchanged.
             ///
             /// `RgbTuning` is a signed adjustment level in `-10..=10`, with zero neutral.
             /// The selected profile's `WhiteBalanceCaps::rgb_tuning.blue` range supplies
@@ -892,7 +894,7 @@ macro_rules! noun_table {
             /// steps do not imply a universal Kelvin delta.
             plain [SetColorTemperature] set_color_temperature(temperature: types::Kelvin) -> command::white_balance::SetColorTemperature where HasColorTemperature
                 = [command::white_balance::SetColorTemperature::new(temperature)];
-            /// Returns the red-channel gain.
+            /// Returns the stored red-channel gain used in Manual white balance.
             ///
             /// `RgbGain` is a channel protocol code in the union `0x00..=0xFF`, not a
             /// physical multiplier. The selected profile's
@@ -900,7 +902,7 @@ macro_rules! noun_table {
             /// codes.
             inquiry [RedGainInquiry] red_gain() -> types::RgbGain where HasRgbGain
                 = [command::white_balance::RedGainInquiry];
-            /// Resets red-channel gain.
+            /// Resets the red-channel gain used in Manual white balance.
             ///
             /// `RgbGain` is a channel protocol code in the union `0x00..=0xFF`, not a
             /// physical multiplier. The selected profile's
@@ -908,7 +910,7 @@ macro_rules! noun_table {
             /// codes.
             plain [RedGainReset] red_gain_reset() -> command::white_balance::RedGainReset where HasRgbGain
                 = [command::white_balance::RedGainReset];
-            /// Increases red-channel gain.
+            /// Increases the red-channel gain used in Manual white balance.
             ///
             /// `RgbGain` is a channel protocol code in the union `0x00..=0xFF`, not a
             /// physical multiplier. The selected profile's
@@ -916,7 +918,7 @@ macro_rules! noun_table {
             /// codes.
             plain [RedGainUp] red_gain_up() -> command::white_balance::RedGainUp where HasRgbGain
                 = [command::white_balance::RedGainUp];
-            /// Decreases red-channel gain.
+            /// Decreases the red-channel gain used in Manual white balance.
             ///
             /// `RgbGain` is a channel protocol code in the union `0x00..=0xFF`, not a
             /// physical multiplier. The selected profile's
@@ -924,7 +926,8 @@ macro_rules! noun_table {
             /// codes.
             plain [RedGainDown] red_gain_down() -> command::white_balance::RedGainDown where HasRgbGain
                 = [command::white_balance::RedGainDown];
-            /// Sets direct red-channel gain.
+            /// Sets the red-channel gain used in Manual white balance.
+            /// PTZOptics cameras keep the tuning level unchanged.
             ///
             /// `RgbGain` is a channel protocol code in the union `0x00..=0xFF`, not a
             /// physical multiplier. The selected profile's
@@ -932,7 +935,7 @@ macro_rules! noun_table {
             /// codes.
             plain [SetRedGain] set_red_gain(gain: types::RgbGain) -> command::white_balance::SetRedGain where HasRgbGain
                 = [command::white_balance::SetRedGain::new(gain)];
-            /// Returns the blue-channel gain.
+            /// Returns the stored blue-channel gain used in Manual white balance.
             ///
             /// `RgbGain` is a channel protocol code in the union `0x00..=0xFF`, not a
             /// physical multiplier. The selected profile's
@@ -940,7 +943,7 @@ macro_rules! noun_table {
             /// codes.
             inquiry [BlueGainInquiry] blue_gain() -> types::RgbGain where HasRgbGain
                 = [command::white_balance::BlueGainInquiry];
-            /// Resets blue-channel gain.
+            /// Resets the blue-channel gain used in Manual white balance.
             ///
             /// `RgbGain` is a channel protocol code in the union `0x00..=0xFF`, not a
             /// physical multiplier. The selected profile's
@@ -948,7 +951,7 @@ macro_rules! noun_table {
             /// codes.
             plain [BlueGainReset] blue_gain_reset() -> command::white_balance::BlueGainReset where HasRgbGain
                 = [command::white_balance::BlueGainReset];
-            /// Increases blue-channel gain.
+            /// Increases the blue-channel gain used in Manual white balance.
             ///
             /// `RgbGain` is a channel protocol code in the union `0x00..=0xFF`, not a
             /// physical multiplier. The selected profile's
@@ -956,7 +959,7 @@ macro_rules! noun_table {
             /// codes.
             plain [BlueGainUp] blue_gain_up() -> command::white_balance::BlueGainUp where HasRgbGain
                 = [command::white_balance::BlueGainUp];
-            /// Decreases blue-channel gain.
+            /// Decreases the blue-channel gain used in Manual white balance.
             ///
             /// `RgbGain` is a channel protocol code in the union `0x00..=0xFF`, not a
             /// physical multiplier. The selected profile's
@@ -964,7 +967,8 @@ macro_rules! noun_table {
             /// codes.
             plain [BlueGainDown] blue_gain_down() -> command::white_balance::BlueGainDown where HasRgbGain
                 = [command::white_balance::BlueGainDown];
-            /// Sets direct blue-channel gain.
+            /// Sets the blue-channel gain used in Manual white balance.
+            /// PTZOptics cameras keep the tuning level unchanged.
             ///
             /// `RgbGain` is a channel protocol code in the union `0x00..=0xFF`, not a
             /// physical multiplier. The selected profile's
@@ -972,14 +976,16 @@ macro_rules! noun_table {
             /// codes.
             plain [SetBlueGain] set_blue_gain(gain: types::RgbGain) -> command::white_balance::SetBlueGain where HasRgbGain
                 = [command::white_balance::SetBlueGain::new(gain)];
-            /// Returns red-channel tuning.
+            /// Returns the red-channel trim used in Auto, One Push and VAR
+            /// (color temperature) white balance.
             ///
             /// `RgbTuning` is a signed adjustment level in `-10..=10`, with zero neutral.
             /// The selected profile's `WhiteBalanceCaps::rgb_tuning.red` range supplies
             /// this channel's supported domain; the level is not a Kelvin offset.
             inquiry [RedTuningInquiry] red_tuning() -> types::RgbTuning where HasRgbTuning
                 = [command::white_balance::RedTuningInquiry];
-            /// Returns blue-channel tuning.
+            /// Returns the blue-channel trim used in Auto, One Push and VAR
+            /// (color temperature) white balance.
             ///
             /// `RgbTuning` is a signed adjustment level in `-10..=10`, with zero neutral.
             /// The selected profile's `WhiteBalanceCaps::rgb_tuning.blue` range supplies
@@ -1646,11 +1652,14 @@ macro_rules! noun_table {
             /// an address, port or bitrate.
             plain [SetMulticast] set_multicast(enabled: bool) -> command::streaming::SetMulticast where HasMulticastStreaming
                 = [command::streaming::SetMulticast::new(enabled)];
-            /// Sets NDI streaming quality.
+            /// Applies the camera's NDI streaming preset.
             ///
-            /// `NdiQuality` selects `High`, `Medium`, `Low` or `Off`; these are quality
-            /// categories rather than numeric bitrates. Availability comes from the
-            /// selected profile's `NdiQuality` grant.
+            /// **Save custom encoder settings first.** Applying a preset can replace
+            /// resolution, bitrate, frame rate and keyframe interval. Returning to the
+            /// previous quality does not restore customized values.
+            ///
+            /// `NdiQuality` selects `High`, `Medium`, `Low` or `Off`. Availability
+            /// comes from the selected profile's `NdiQuality` grant.
             plain [SetNdiQuality] set_ndi_quality(quality: types::NdiQuality) -> command::streaming::SetNdiQuality where HasNdiQuality
                 = [command::streaming::SetNdiQuality::new(quality)];
             /// Enables or disables USB audio output.

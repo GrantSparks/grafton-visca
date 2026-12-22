@@ -395,32 +395,16 @@ OnePush / Snap Focus should be firmware-gated. See Appendix A.5.
 | Blue gain direct | `81 01 04 44 00 00 0p 0q FF` | `pq = B gain`. |
 | Color temperature reset/up/down | `81 01 04 20 00/02/03 FF` | Relative/default color-temperature controls. |
 | Color temperature direct | `81 01 04 20 0p 0q FF` | `0x00 = 2500K`, `0x37 = 8000K`. |
-| Red tuning direct | `81 01 04 43 00 00 00 pq FF` | Shares opcode `04 43` with red gain direct (above); the tuning form forces the byte before the code to `00` and carries the whole code in `pq`. `0x00 = -10`, `0x0A = 0`, `0x14 = +10`. See the color-tuning erratum below. |
-| Blue tuning direct | `81 01 04 44 00 00 00 pq FF` | Shares opcode `04 44` with blue gain direct (above); the tuning form forces the byte before the code to `00` and carries the whole code in `pq`. `0x00 = -10`, `0x0A = 0`, `0x14 = +10`. See the color-tuning erratum below. |
+| Red tuning direct | `81 0A 01 12 pq FF` | One byte, `00` (−10) through `0A` (neutral) to `14` (+10). |
+| Blue tuning direct | `81 0A 01 13 pq FF` | One byte, `00` (−10) through `0A` (neutral) to `14` (+10). |
 | WB mode inquiry | `81 09 04 35 FF` | See section 7.10 for reply values. |
 
-#### Red/blue color-tuning erratum
-
-Red and blue *tuning* do not use a separate `0A 01 12` / `0A 01 13` vendor
-extension. Earlier drafts of this reference documented one, but it does not match
-the shipped encoder and was never validated against a PTZOptics command sheet. The
-library encodes tuning on the same opcode as the corresponding *gain-direct*
-command:
-
-- Red tuning: `81 01 04 43 00 00 00 pq FF`
-- Blue tuning: `81 01 04 44 00 00 00 pq FF`
-
-where `pq` is the tuning code (`0x00 = -10`, `0x0A = 0`, `0x14 = +10`). The only
-nominal difference from gain direct (`81 01 04 43 00 00 0p 0q FF` /
-`81 01 04 44 00 00 0p 0q FF`) is that tuning forces the byte before the code to `00`
-and places the whole code in the final data byte. Because a gain value `<= 0x0F`
-also leaves that byte `00`, the two forms overlap on the wire and cannot be reliably
-told apart by a passive listener; only tuning codes above `0x0F` (i.e. `+6..+10`)
-land a value the gain-direct path never puts there. The matching inquiries are
-byte-identical as well: red tuning and red gain both query `81 09 04 43 FF`, and
-blue tuning and blue gain both query `81 09 04 44 FF`. Treat tuning and gain as one
-opcode family (`04 43` / `04 44`) when reasoning about profile capabilities and
-inquiry routing.
+PTZOptics stores gain and tuning separately (R23 pp. 1–2, R14 Exposure and
+Inquiries). Manual white balance uses the absolute gains. Auto, One Push
+and VAR (color temperature) use the signed tuning levels (R10 p. 21).
+On G2, the gain reset commands select 226 for red and 188 for blue (R23 p. 1).
+See [#1161](https://github.com/GrantSparks/grafton-visca/issues/1161) for
+G2 readbacks and firmware versions. Older models may lack these commands.
 
 ### 7.5 Exposure
 
@@ -553,10 +537,15 @@ R14, R15].
 | OSD enter | `81 01 06 06 05 FF` | Validated. |
 | OSD return/back | `81 01 06 06 04 FF` | Validated. |
 | Menu status inquiry | `81 09 06 06 FF` | Validated; category `06`, not `04`. |
-| NDI mode high/medium/low/off | `81 0B 01 01 01/02/03/04 FF` | Validated as PTZOptics vendor extension. Fixed opcode `0B 01 01`; the final data byte selects `01 = high`, `02 = medium`, `03 = low`, `04 = off`. |
+| NDI mode high/medium/low/off | `81 0B 01 01/02/03/04 FF` | The video template selects High, Medium, Low or Off (R23 p. 2, R10 p. 62). |
 | Multicast mode | `81 0B 01 23 0p FF`, `1 = On`, `2 = Off` | Validated as PTZOptics vendor extension. |
 | USB audio / UAC | `81 2A 02 A0 04 0p FF`, `2 = On`, `3 = Off` | Validated as PTZOptics vendor extension. |
 | UAC inquiry | `81 2A 02 A0 04 FF` | Validated. |
+
+Applying an [NDI video template](https://docs.ptzoptics.com/docs/cameras/using-the-web-ui/ndi-settings/)
+can replace resolution, bitrate, frame rate and keyframe interval. Selecting
+the previous quality does not restore custom settings. Record them before
+changing quality and restore them separately (see [#1161](https://github.com/GrantSparks/grafton-visca/issues/1161)).
 
 ### 7.10 PTZOptics inquiry reference
 
@@ -578,6 +567,8 @@ those inquiries are G2/30X only.
 | Focus position | `81 09 04 48 FF` | `90 50 0p 0q 0r 0s FF`; `pqrs = Focus Position`. |
 | WB mode | `81 09 04 35 FF` | `00` auto, `01` indoor, `02` outdoor, `03` one-push, `05` manual, `20` color-temperature mode. |
 | Color temperature | `81 09 04 20 FF` | Not in the vendor tables. The PTZOptics G2 bench (hardware inquiry test, #498) replies with one data byte, `90 50 pq FF`, where `pq` is the `04 20` direct code (`0x00` = 2500K … `0x37` = 8000K). No Sony source documents this reply, so the decoded layout is source-backed only for the PTZOptics G2 family (`PtzOpticsG2` and the legacy G2 `PtzOptics30x`). |
+| Red tuning | `81 09 04 12 FF` | `90 50 00 00 0p 0q FF` with `pq` from `00` (−10) to `14` (+10). |
+| Blue tuning | `81 09 04 13 FF` | `90 50 00 00 0p 0q FF` with `pq` from `00` (−10) to `14` (+10). |
 | Red gain | `81 09 04 43 FF` | `90 50 00 00 0p 0q FF`; `pq = R Gain`. |
 | Blue gain | `81 09 04 44 FF` | `90 50 00 00 0p 0q FF`; `pq = B Gain`. |
 | AE mode | `81 09 04 39 FF` | `00` full auto, `03` manual, `0A` shutter priority, `0B` iris priority, `0D` bright. R10/R14 independently document this row for G3. |
@@ -638,7 +629,7 @@ Block inquiries return compact multi-field status packets. The following rows ar
 | Extension / command family | Final treatment |
 |---|---|
 | Dynamic Range Control `81 01 04 25 00 00 00 0p FF` | Included in exposure command table as a PTZOptics extension. |
-| Red/blue tuning `81 01 04 43 00 00 00 pq FF` / `81 01 04 44 00 00 00 pq FF` | Included in white-balance/color tuning table; shares the `04 43` / `04 44` opcode with red/blue gain direct (see the color-tuning erratum in 7.4). |
+| Red/blue tuning `81 0A 01 12 pq FF` / `81 0A 01 13 pq FF` | Read the trims with `09 04 12` and `09 04 13` (sections 7.4 and 7.10). |
 | Picture effect `81 01 04 63 00/04 FF` | Included in image-processing table and inquiry table. |
 | Legacy `04 61` / `04 66` flip rows | Included for source completeness, but implementation should prefer combined `04 A4` on PTZOptics Gen‑2. |
 | PTZ Motion Sync `81 0A 11 13 ...`, `81 0A 11 14 ...` | Kept firmware-gated in Appendix A.4 rather than baseline. |
@@ -1358,11 +1349,12 @@ This appendix keeps product/spec data consolidated without expanding the main VI
 | R3 | PT30X‑NDI‑xx Data Sheet | https://f.hubspotusercontent20.net/hubfs/418770/PTZOptics%20Documentation/PT30X-NDI-xx/PT30X-NDI-xx%20Data%20Sheet.pdf | PT30X focal length, FOV, presets, dimensions, simultaneous-output limitation. |
 | R4 | PTZOptics Firmware Changelog | https://ptzoptics.com/firmware-changelog/ | Sony VISCA-over-IP firmware support, SRT, image freeze, OnePush AF, Motion Sync, Snap Focus. |
 | R5 | PTZOptics SuperJoy G1 User Manual | https://ptzoptics.com/wp-content/uploads/2021/03/PT-SUPERJOY-G1-User-Manual.pdf | Port separation: PTZOptics UDP `1259`, TCP `5678`, Sony VISCA UDP `52381`. |
-| R10 | PTZOptics Move 4K G3 User Manual (manufacturer manual, reseller-hosted copy) | https://www.rcblogic.co.uk/images/product/PDFDocs/Product-Documentation-PT-4K-xx-G3-User-Manual.pdf | G3-specific `04 39` AE, `04 0B`/`04 4B` iris, and `09 04 39`/`09 04 4B` query rows; plus anti-flicker, settings-save, preset-recall-speed, multicast-streaming, and NDI-quality command families retained by `PtzOpticsG3`. It does not list `09 04 2B`. |
-| R14 | PTZOptics Developer Portal, API v1.0 (portal dated 2026-08-31) | https://docs.ptzoptics.com/articles/miscellaneous/misc-cameras/pt-limits-packet-sender/; https://docs.ptzoptics.com/resources/visca-api/exposure/; https://docs.ptzoptics.com/resources/visca-api/inquiries/ | Official current command portal described by PTZOptics as the full VISCA list for G2 and G3. Checked G3 evidence for AE, iris, query, and image rows; it documents `04 39`, `04 0B`/`04 4B`, and `09 04 39`/`09 04 4B`, but not `09 04 2B`. R22 records the portal’s shared noise-reduction controls. The Queries page documents current `09 04 50` and `09 04 53`/`54` results of `0–5`, and lists no `09 04 AA` AF-zone or UAC inquiry (checked 2026-10-05). It is G3 evidence only for rows it lists itself. |
+| R10 | PTZOptics Move 4K G3 User Manual (manufacturer manual, reseller-hosted copy) | https://www.rcblogic.co.uk/images/product/PDFDocs/Product-Documentation-PT-4K-xx-G3-User-Manual.pdf | G3-specific `04 39` AE, `04 0B`/`04 4B` iris, and `09 04 39`/`09 04 4B` query rows; plus anti-flicker, settings-save, preset-recall-speed, multicast-streaming, and NDI-quality command families retained by `PtzOpticsG3`. See p. 21 for white-balance modes, pp. 58 and 64 for tuning and p. 62 for NDI mode. It does not list `09 04 2B`. |
+| R14 | PTZOptics Developer Portal, API v1.0 (portal dated 2026-08-31) | https://docs.ptzoptics.com/articles/miscellaneous/misc-cameras/pt-limits-packet-sender/; https://docs.ptzoptics.com/resources/visca-api/exposure/; https://docs.ptzoptics.com/resources/visca-api/inquiries/ | Official current command portal described by PTZOptics as the full VISCA list for G2 and G3. Checked G3 evidence for AE, iris, white-balance tuning, query, and image rows; it documents `04 39`, `04 0B`/`04 4B`, and `09 04 39`/`09 04 4B`, but not `09 04 2B`. R22 records the portal’s shared noise-reduction controls. The Queries page documents current `09 04 50` and `09 04 53`/`54` results of `0–5`, and lists no `09 04 AA` AF-zone or UAC inquiry (checked 2026-10-05). It is G3 evidence only for rows it lists itself. |
 | R15 | PTZOptics G2/Legacy camera index | https://docs.ptzoptics.com/docs/cameras/g2-legacy/ | Official legacy-scope index. It explicitly lists the 12X, 20X, and 30X SDI/NDI G2 models used to constrain the legacy `PtzOptics30x` profile; it does not generalize support to newer 30X, Move, or Link models. |
 | R20 | PTZOptics Developer Portal, Focus page (API v1.0) | https://docs.ptzoptics.com/resources/visca-api/focus/ | `CAM_AFZone` "AF Zone weight select": Top `81 01 04 AA 00 FF`, Center `01`, Bottom `02`. No other zone value. Checked 2026-10-04. The portal's Queries page (https://docs.ptzoptics.com/resources/visca-api/inquiries/) has no `CAM_VersionInq` row. |
 | R22 | PTZOptics Developer Portal, Noise Reduction (API v1.0) | https://docs.ptzoptics.com/resources/visca-api/exposure/; https://docs.ptzoptics.com/resources/visca-api/inquiries/ | Shared G2, G3 and 30X noise-reduction controls. The Exposure page documents `04 50` Auto/Manual, `04 53` off/`1–5`, and `04 54` off/`1–8`. The Queries page documents the Auto/Manual reply to `09 04 50`. |
+| R23 | PTZOptics G2 VISCA over IP Commands, 2023-10-27 | https://github.com/GrantSparks/grafton-visca/blob/8b8f09881572def0baab53528d3b5db4c4b831bd/docs/PTZOptics-G2-VISCA-over-IP-Command-List.pdf | G2 family, including legacy 30X (R15). Page 1 lists separate red/blue tuning and gain commands. Page 2 lists their inquiries and the Video Template selectors. The sheet cautions that older models may lack some commands. |
 
 ## C.2 Official Axis source
 
@@ -1429,6 +1421,7 @@ The model sets cover checked positive evidence. Supplemental references without 
 | `R20` | `PtzOpticsG2`, `PtzOpticsG3`, `PtzOptics30x` |
 | `R21` | `NearusBrc300` |
 | `R22` | `PtzOpticsG2`, `PtzOpticsG3`, `PtzOptics30x` |
+| `R23` | `PtzOpticsG2`, `PtzOptics30x` |
 | `B1` | `PtzOpticsG2`, `PtzOptics30x` |
 <!-- END SOURCE MODEL SETS -->
 
@@ -1516,7 +1509,7 @@ that fact as unknown instead of inheriting a Sony or Axis convention.
 | `PtzOptics30x` | `AutoWhiteBalanceSensitivity` | `R1` | `r1-ptzoptics30x-autowhitebalancesensitivity-grant` |
 | `PtzOptics30x` | `ColorTemperature` | `R1` | `r1-ptzoptics30x-colortemperature-grant` |
 | `PtzOptics30x` | `RgbGain` | `R1` | `r1-ptzoptics30x-rgbgain-grant` |
-| `PtzOptics30x` | `RgbTuning` | `R1` | `r1-ptzoptics30x-rgbtuning-grant` |
+| `PtzOptics30x` | `RgbTuning` | `R23` | `r23-ptzoptics30x-rgbtuning-grant` |
 | `PtzOptics30x` | `ImageFlip` | `R1` | `r1-ptzoptics30x-imageflip-grant` |
 | `PtzOptics30x` | `ImageMirror` | `R1` | `r1-ptzoptics30x-imagemirror-grant` |
 | `PtzOptics30x` | `CombinedImageFlip` | `R1` | `r1-ptzoptics30x-combinedimageflip-grant` |
@@ -1537,7 +1530,7 @@ that fact as unknown instead of inheriting a Sony or Axis convention.
 | `PtzOptics30x` | `SettingsSave` | `R1` | `r1-ptzoptics30x-ptzopticssettingssave-grant` |
 | `PtzOptics30x` | `PresetRecallSpeed` | `R1` | `r1-ptzoptics30x-ptzopticspresetrecallspeed-grant` |
 | `PtzOptics30x` | `MulticastStreaming` | `R1` | `r1-ptzoptics30x-ptzopticsmulticaststreaming-grant` |
-| `PtzOptics30x` | `NdiQuality` | `R1` | `r1-ptzoptics30x-ptzopticsndiquality-grant` |
+| `PtzOptics30x` | `NdiQuality` | `R23` | `r23-ptzoptics30x-ptzopticsndiquality-grant` |
 | `PtzOptics30x` | `ExposureMode` | `R1` | `r1-ptzoptics30x-exposuremode-grant` |
 | `PtzOptics30x` | `ColorTemperatureInquiry` | `R1` | `r1-ptzoptics30x-colortemperatureinquiry-grant` |
 | `PtzOptics30x` | `NoiseReduction2DMode` | `R22` | `r14-ptzoptics30x-noisereduction2dmode-grant` |
@@ -1563,7 +1556,7 @@ that fact as unknown instead of inheriting a Sony or Axis convention.
 | `PtzOpticsG2` | `AutoWhiteBalanceSensitivity` | `R1` | `r1-ptzopticsg2-autowhitebalancesensitivity-grant` |
 | `PtzOpticsG2` | `ColorTemperature` | `R1` | `r1-ptzopticsg2-colortemperature-grant` |
 | `PtzOpticsG2` | `RgbGain` | `R1` | `r1-ptzopticsg2-rgbgain-grant` |
-| `PtzOpticsG2` | `RgbTuning` | `R1` | `r1-ptzopticsg2-rgbtuning-grant` |
+| `PtzOpticsG2` | `RgbTuning` | `R23` | `r23-ptzopticsg2-rgbtuning-grant` |
 | `PtzOpticsG2` | `ImageFlip` | `R1` | `r1-ptzopticsg2-imageflip-grant` |
 | `PtzOpticsG2` | `ImageMirror` | `R1` | `r1-ptzopticsg2-imagemirror-grant` |
 | `PtzOpticsG2` | `CombinedImageFlip` | `R1` | `r1-ptzopticsg2-combinedimageflip-grant` |
@@ -1584,7 +1577,7 @@ that fact as unknown instead of inheriting a Sony or Axis convention.
 | `PtzOpticsG2` | `SettingsSave` | `R1` | `r1-ptzopticsg2-ptzopticssettingssave-grant` |
 | `PtzOpticsG2` | `PresetRecallSpeed` | `R1` | `r1-ptzopticsg2-ptzopticspresetrecallspeed-grant` |
 | `PtzOpticsG2` | `MulticastStreaming` | `R1` | `r1-ptzopticsg2-ptzopticsmulticaststreaming-grant` |
-| `PtzOpticsG2` | `NdiQuality` | `R1` | `r1-ptzopticsg2-ptzopticsndiquality-grant` |
+| `PtzOpticsG2` | `NdiQuality` | `R23` | `r23-ptzopticsg2-ptzopticsndiquality-grant` |
 | `PtzOpticsG2` | `ExposureMode` | `R1` | `r1-ptzopticsg2-exposuremode-grant` |
 | `PtzOpticsG2` | `ColorTemperatureInquiry` | `R1` | `r1-ptzopticsg2-colortemperatureinquiry-grant` |
 | `PtzOpticsG2` | `NoiseReduction2DMode` | `R22` | `r14-ptzopticsg2-noisereduction2dmode-grant` |
@@ -1885,10 +1878,10 @@ built-in catalog.
 | r14-ptzopticsg3-pictureeffect-query | R14 | PictureEffectInquiry | 09 04 63 | - | Queries page; current model scope |
 | r1-autowhitebalancesensitivity-query | R1 | AutoWhiteBalanceSensitivityInquiry | 09 04 A9 | - | §7.10; command inquiry list |
 | r14-ptzopticsg3-autowhitebalancesensitivity-query | R14 | AutoWhiteBalanceSensitivityInquiry | 09 04 A9 | - | Queries page; current model scope |
-| r1-redtuning-query | R1 | RedTuningInquiry | 09 04 43 | - | §7.10; command inquiry list |
-| r14-ptzopticsg3-redtuning-query | R14 | RedTuningInquiry | 09 04 43 | - | Queries page; current model scope |
-| r1-bluetuning-query | R1 | BlueTuningInquiry | 09 04 44 | - | §7.10; command inquiry list |
-| r14-ptzopticsg3-bluetuning-query | R14 | BlueTuningInquiry | 09 04 44 | - | Queries page; current model scope |
+| r23-redtuning-query | R23 | RedTuningInquiry | 09 04 12 | - | p. 2, Red Tuning |
+| r14-ptzopticsg3-redtuning-query | R14 | RedTuningInquiry | 09 04 12 | - | Inquiries page, CAM_RTuningInq |
+| r23-bluetuning-query | R23 | BlueTuningInquiry | 09 04 13 | - | p. 2, Blue Tuning |
+| r14-ptzopticsg3-bluetuning-query | R14 | BlueTuningInquiry | 09 04 13 | - | Inquiries page, CAM_BTuningInq |
 | r1-gamma-query | R1 | GammaInquiry | 09 04 5B | - | §7.10; command inquiry list |
 | r14-ptzopticsg3-gamma-query | R14 | GammaInquiry | 09 04 5B | - | Queries page; current model scope |
 | r8-sonyevih100-gamma-query | R8 | GammaInquiry | 09 04 5B | - | Technical Manual inquiry list |
@@ -1913,7 +1906,7 @@ built-in catalog.
 | r1-ptzopticsg2-ptzopticssettingssave-grant | R1 | grant.SettingsSave | 01 04 A5 10 | - | §7 command/inquiry tables |
 | r1-ptzopticsg2-ptzopticspresetrecallspeed-grant | R1 | grant.PresetRecallSpeed | 01 06 01 pp | - | §7 command/inquiry tables |
 | r1-ptzopticsg2-ptzopticsmulticaststreaming-grant | R1 | grant.MulticastStreaming | 0B 01 23 | - | §7 command/inquiry tables |
-| r1-ptzopticsg2-ptzopticsndiquality-grant | R1 | grant.NdiQuality | 0B 01 01 | - | §7 command/inquiry tables |
+| r23-ptzopticsg2-ptzopticsndiquality-grant | R23 | grant.NdiQuality | 0B 01 01;0B 01 02;0B 01 03;0B 01 04 | - | p. 2, Video Template |
 | r1-ptzopticsg2-exposuremode-grant | R1 | grant.ExposureMode | 01 04 39;09 04 39 | - | §7 command/inquiry tables |
 | r1-ptzopticsg2-exposurecompensation-grant | R1 | grant.ExposureCompensation | 01 04 3E;01 04 0E;01 04 4E;09 04 3E;09 04 4E | - | §7 command/inquiry tables |
 | r1-ptzopticsg2-brightnesscontrol-grant | R1 | grant.Brightness | 01 04 0D;01 04 4D;09 04 4D | - | §7 command/inquiry tables |
@@ -1928,7 +1921,7 @@ built-in catalog.
 | r1-ptzopticsg2-colortemperature-grant | R1 | grant.ColorTemperature | 01 04 20 | - | §7 command/inquiry tables |
 | r1-ptzopticsg2-colortemperatureinquiry-grant | R1 | grant.ColorTemperatureInquiry | 09 04 20 | - | §7 command/inquiry tables |
 | r1-ptzopticsg2-rgbgain-grant | R1 | grant.RgbGain | 01 04 03;01 04 04;01 04 43;01 04 44;09 04 43;09 04 44 | - | §7 command/inquiry tables |
-| r1-ptzopticsg2-rgbtuning-grant | R1 | grant.RgbTuning | 01 04 43 tuning;01 04 44 tuning;09 04 43;09 04 44 | - | §7 command/inquiry tables |
+| r23-ptzopticsg2-rgbtuning-grant | R23 | grant.RgbTuning | 0A 01 12;0A 01 13;09 04 12;09 04 13 | - | pp. 1–2, Red Tuning and Blue Tuning |
 | r1-ptzopticsg2-onepushwhitebalance-grant | R1 | grant.OnePushWhiteBalance | 01 04 10 05 | - | §7 command/inquiry tables |
 | r1-ptzopticsg2-autowhitebalancesensitivity-grant | R1 | grant.AutoWhiteBalanceSensitivity | 01 04 A9;09 04 A9 | - | §7 command/inquiry tables |
 | r1-ptzopticsg2-imageflip-grant | R1 | grant.ImageFlip | 01 04 66;09 04 66 | - | §7 command/inquiry tables |
@@ -1950,7 +1943,7 @@ built-in catalog.
 | r10-ptzopticsg3-ptzopticssettingssave-grant | R10 | grant.SettingsSave | 01 04 A5 10 | - | Move 4K G3 command/inquiry list |
 | r10-ptzopticsg3-ptzopticspresetrecallspeed-grant | R10 | grant.PresetRecallSpeed | 01 06 01 pp | - | Move 4K G3 command/inquiry list |
 | r10-ptzopticsg3-ptzopticsmulticaststreaming-grant | R10 | grant.MulticastStreaming | 0B 01 23 | - | Move 4K G3 command/inquiry list |
-| r10-ptzopticsg3-ptzopticsndiquality-grant | R10 | grant.NdiQuality | 0B 01 01 | - | Move 4K G3 command/inquiry list |
+| r10-ptzopticsg3-ptzopticsndiquality-grant | R10 | grant.NdiQuality | 0B 01 01;0B 01 02;0B 01 03;0B 01 04 | - | p. 62, CAM_NDIMode |
 | r14-ptzopticsg3-exposuremode-grant | R14 | grant.ExposureMode | 01 04 39;09 04 39 | - | Current Developer Portal command and query pages |
 | r14-ptzopticsg3-exposurecompensation-grant | R14 | grant.ExposureCompensation | 01 04 3E;01 04 0E;01 04 4E;09 04 3E;09 04 4E | - | Current Developer Portal command and query pages |
 | r14-ptzopticsg3-brightnesscontrol-grant | R14 | grant.Brightness | 01 04 0D;01 04 4D;09 04 4D | - | Current Developer Portal command and query pages |
@@ -1962,7 +1955,7 @@ built-in catalog.
 | r14-ptzopticsg3-widedynamicrange-grant | R14 | grant.WideDynamicRange | 01 04 25 | - | Current Developer Portal command and query pages |
 | r14-ptzopticsg3-colortemperature-grant | R14 | grant.ColorTemperature | 01 04 20 | - | Current Developer Portal command and query pages |
 | r14-ptzopticsg3-rgbgain-grant | R14 | grant.RgbGain | 01 04 03;01 04 04;01 04 43;01 04 44;09 04 43;09 04 44 | - | Current Developer Portal command and query pages |
-| r14-ptzopticsg3-rgbtuning-grant | R14 | grant.RgbTuning | 01 04 43 tuning;01 04 44 tuning;09 04 43;09 04 44 | - | Current Developer Portal command and query pages |
+| r14-ptzopticsg3-rgbtuning-grant | R14 | grant.RgbTuning | 0A 01 12;0A 01 13;09 04 12;09 04 13 | - | Exposure and Inquiries pages, CAM_RTuning and CAM_BTuning |
 | r14-ptzopticsg3-onepushwhitebalance-grant | R14 | grant.OnePushWhiteBalance | 01 04 10 05 | - | Current Developer Portal command and query pages |
 | r14-ptzopticsg3-autowhitebalancesensitivity-grant | R14 | grant.AutoWhiteBalanceSensitivity | 01 04 A9;09 04 A9 | - | Current Developer Portal command and query pages |
 | r14-ptzopticsg3-imageflip-grant | R14 | grant.ImageFlip | 01 04 66;09 04 66 | - | Current Developer Portal command and query pages |
@@ -1984,7 +1977,7 @@ built-in catalog.
 | r1-ptzoptics30x-ptzopticssettingssave-grant | R1 | grant.SettingsSave | 01 04 A5 10 | - | §7 command/inquiry tables |
 | r1-ptzoptics30x-ptzopticspresetrecallspeed-grant | R1 | grant.PresetRecallSpeed | 01 06 01 pp | - | §7 command/inquiry tables |
 | r1-ptzoptics30x-ptzopticsmulticaststreaming-grant | R1 | grant.MulticastStreaming | 0B 01 23 | - | §7 command/inquiry tables |
-| r1-ptzoptics30x-ptzopticsndiquality-grant | R1 | grant.NdiQuality | 0B 01 01 | - | §7 command/inquiry tables |
+| r23-ptzoptics30x-ptzopticsndiquality-grant | R23 | grant.NdiQuality | 0B 01 01;0B 01 02;0B 01 03;0B 01 04 | - | p. 2, Video Template |
 | r1-ptzoptics30x-exposuremode-grant | R1 | grant.ExposureMode | 01 04 39;09 04 39 | - | §7 command/inquiry tables |
 | r1-ptzoptics30x-exposurecompensation-grant | R1 | grant.ExposureCompensation | 01 04 3E;01 04 0E;01 04 4E;09 04 3E;09 04 4E | - | §7 command/inquiry tables |
 | r1-ptzoptics30x-brightnesscontrol-grant | R1 | grant.Brightness | 01 04 0D;01 04 4D;09 04 4D | - | §7 command/inquiry tables |
@@ -1999,7 +1992,7 @@ built-in catalog.
 | r1-ptzoptics30x-colortemperature-grant | R1 | grant.ColorTemperature | 01 04 20 | - | §7 command/inquiry tables |
 | r1-ptzoptics30x-colortemperatureinquiry-grant | R1 | grant.ColorTemperatureInquiry | 09 04 20 | - | §7 command/inquiry tables |
 | r1-ptzoptics30x-rgbgain-grant | R1 | grant.RgbGain | 01 04 03;01 04 04;01 04 43;01 04 44;09 04 43;09 04 44 | - | §7 command/inquiry tables |
-| r1-ptzoptics30x-rgbtuning-grant | R1 | grant.RgbTuning | 01 04 43 tuning;01 04 44 tuning;09 04 43;09 04 44 | - | §7 command/inquiry tables |
+| r23-ptzoptics30x-rgbtuning-grant | R23 | grant.RgbTuning | 0A 01 12;0A 01 13;09 04 12;09 04 13 | - | pp. 1–2, Red Tuning and Blue Tuning |
 | r1-ptzoptics30x-onepushwhitebalance-grant | R1 | grant.OnePushWhiteBalance | 01 04 10 05 | - | §7 command/inquiry tables |
 | r1-ptzoptics30x-autowhitebalancesensitivity-grant | R1 | grant.AutoWhiteBalanceSensitivity | 01 04 A9;09 04 A9 | - | §7 command/inquiry tables |
 | r1-ptzoptics30x-imageflip-grant | R1 | grant.ImageFlip | 01 04 66;09 04 66 | - | §7 command/inquiry tables |
@@ -2491,10 +2484,10 @@ built-in catalog.
 | r8-onepushwhitebalancetrigger-command | R8 | command.OnePushWhiteBalanceTrigger | 01 04 10 05 | - | EVI-H100 Technical Manual command list pp.31–34 |
 | r12-onepushwhitebalancetrigger-command | R12 | command.OnePushWhiteBalanceTrigger | 01 04 10 05 | - | BRC-300 Command List pp.9–12 |
 | r21-onepushwhitebalancetrigger-command | R21 | command.OnePushWhiteBalanceTrigger | 01 04 10 05 | - | BRC-300/300P Command List pp.9–12 |
-| r1-redtuning-command | R1 | command.RedTuning | 01 04 43 | - | §7 command list |
-| r14-redtuning-command | R14 | command.RedTuning | 01 04 43 | - | Current Developer Portal command pages |
-| r1-bluetuning-command | R1 | command.BlueTuning | 01 04 44 | - | §7 command list |
-| r14-bluetuning-command | R14 | command.BlueTuning | 01 04 44 | - | Current Developer Portal command pages |
+| r23-redtuning-command | R23 | command.RedTuning | 0A 01 12 | - | p. 1, Red Tuning |
+| r14-redtuning-command | R14 | command.RedTuning | 0A 01 12 | - | Exposure page, CAM_RTuning |
+| r23-bluetuning-command | R23 | command.BlueTuning | 0A 01 13 | - | p. 1, Blue Tuning |
+| r14-bluetuning-command | R14 | command.BlueTuning | 0A 01 13 | - | Exposure page, CAM_BTuning |
 | r1-saturation-command | R1 | command.Saturation | 01 04 49 | - | §7 command list |
 | r14-saturation-command | R14 | command.Saturation | 01 04 49 | - | Current Developer Portal command pages |
 | r8-saturation-command | R8 | command.Saturation | 01 04 49 | - | EVI-H100 Technical Manual command list pp.31–34 |
@@ -2632,8 +2625,8 @@ built-in catalog.
 | r10-multicaststreamingon-command | R10 | command.MulticastStreamingOn | 0B 01 23 01 | - | Move 4K G3 command list |
 | r1-multicaststreamingoff-command | R1 | command.MulticastStreamingOff | 0B 01 23 02 | - | §7 command list |
 | r10-multicaststreamingoff-command | R10 | command.MulticastStreamingOff | 0B 01 23 02 | - | Move 4K G3 command list |
-| r1-ndiquality-command | R1 | command.NdiQuality | 0B 01 01 | - | §7 command list |
-| r10-ndiquality-command | R10 | command.NdiQuality | 0B 01 01 | - | Move 4K G3 command list |
+| r23-ndiquality-command | R23 | command.NdiQuality | 0B 01 01;0B 01 02;0B 01 03;0B 01 04 | - | p. 2, Video Template |
+| r10-ndiquality-command | R10 | command.NdiQuality | 0B 01 01;0B 01 02;0B 01 03;0B 01 04 | - | p. 62, CAM_NDIMode |
 | r1-usbaudioon-command | R1 | command.UsbAudioOn | 2A 02 A0 04 02 | - | §7 command list |
 | r1-usbaudiooff-command | R1 | command.UsbAudioOff | 2A 02 A0 04 03 | - | §7 command list |
 | r8-addressset-command | R8 | command.AddressSet | 30 01 | - | EVI-H100 Technical Manual command list pp.31–34 |

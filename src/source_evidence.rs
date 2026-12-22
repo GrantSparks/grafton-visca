@@ -222,6 +222,7 @@ source_ids! {
     R20: [PtzOpticsG2, PtzOpticsG3, PtzOptics30x],
     R21: [NearusBrc300],
     R22: [PtzOpticsG2, PtzOpticsG3, PtzOptics30x],
+    R23: [PtzOpticsG2, PtzOptics30x],
     B1: [PtzOpticsG2, PtzOptics30x],
 }
 
@@ -747,13 +748,8 @@ pub(crate) mod checked {
     }
 
     fn grant_pattern(surface: TypedSupportSurface, packet: &str) -> Result<PacketPattern, String> {
-        // The checked table's two historical semantic qualifiers are explicit
-        // exceptions to its byte grammar. Both point to the same sourced
-        // register as the relevant noun row; they are not new packet bytes.
+        // Digital zoom positions use the direct zoom register.
         let packet = match surface {
-            TypedSupportSurface::RgbTuning => {
-                packet.trim().strip_suffix(" tuning").unwrap_or(packet)
-            }
             TypedSupportSurface::DigitalZoomRange => packet
                 .trim()
                 .strip_suffix(" digital positions")
@@ -1350,6 +1346,8 @@ mod tests {
             (B::MenuSelect, &[1, 6, 6][..], &[5][..]),
             (B::MenuCancel, &[1, 6, 6][..], &[4][..]),
             (B::PictureEffect, &[1, 4, 0x63][..], &[0, 4][..]),
+            // Multicast shares 0B 01 but uses selector 23.
+            (B::NdiQuality, &[0x0b, 1][..], &[1, 2, 3, 4][..]),
         ] {
             for selector in 0..=u8::MAX {
                 let frame = [vec![0x81], body.to_vec(), vec![selector, 0xff]].concat();
