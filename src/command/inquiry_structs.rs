@@ -1279,7 +1279,7 @@ define_builtin_inquiries! {
                 ),
                 query: BuiltinInquiryQuery::Queryable,
                 vendor_specific: false,
-                rationale: Some("CAM_RGainInq shares bytes with RedTuningInquiry; this entry exposes the absolute red-channel gain interpretation."),
+                rationale: None,
             }
         ]
 
@@ -1303,7 +1303,7 @@ define_builtin_inquiries! {
                 ),
                 query: BuiltinInquiryQuery::Queryable,
                 vendor_specific: false,
-                rationale: Some("CAM_BGainInq shares bytes with BlueTuningInquiry; this entry exposes the absolute blue-channel gain interpretation."),
+                rationale: None,
             }
         ]
 
@@ -1756,18 +1756,16 @@ define_builtin_inquiries! {
         commands [
             /// Inquiry command to get the red channel tuning level.
             RedTuningInquiry {
-                bytes: color::RED_GAIN_INQUIRY,
-                source: source!([(R1, "r1-redtuning-query"), (R14, "r14-ptzopticsg3-redtuning-query")]),
+                bytes: color::RED_TUNING_INQUIRY,
+                source: source!([(R23, "r23-redtuning-query"), (R14, "r14-ptzopticsg3-redtuning-query")]),
                 boolean: None,
                 typed: (
                     RgbTuning,
                     { level } => Ok(level)
                 ),
-                query: BuiltinInquiryQuery::AlternateTypedInterpretation {
-                    canonical: <RedGainInquiry as BuiltinInquiryCommandMarker>::METADATA,
-                },
+                query: BuiltinInquiryQuery::Queryable,
                 vendor_specific: false,
-                rationale: Some("Same register as RedGainInquiry, interpreted as signed white-balance tuning."),
+                rationale: None,
             }
         ]
 
@@ -1782,18 +1780,16 @@ define_builtin_inquiries! {
         commands [
             /// Inquiry command to get the blue channel tuning level.
             BlueTuningInquiry {
-                bytes: color::BLUE_GAIN_INQUIRY,
-                source: source!([(R1, "r1-bluetuning-query"), (R14, "r14-ptzopticsg3-bluetuning-query")]),
+                bytes: color::BLUE_TUNING_INQUIRY,
+                source: source!([(R23, "r23-bluetuning-query"), (R14, "r14-ptzopticsg3-bluetuning-query")]),
                 boolean: None,
                 typed: (
                     RgbTuning,
                     { level } => Ok(level)
                 ),
-                query: BuiltinInquiryQuery::AlternateTypedInterpretation {
-                    canonical: <BlueGainInquiry as BuiltinInquiryCommandMarker>::METADATA,
-                },
+                query: BuiltinInquiryQuery::Queryable,
                 vendor_specific: false,
-                rationale: Some("Same register as BlueGainInquiry, interpreted as signed white-balance tuning."),
+                rationale: None,
             }
         ]
 

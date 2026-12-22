@@ -36,7 +36,11 @@ forward_request!(
     rows = [MulticastStreamingOn, MulticastStreamingOff]
 );
 
-/// Selects NDI streaming quality and waits for protocol completion.
+/// Applies an NDI camera preset and waits for protocol completion.
+///
+/// Save custom encoder settings first. The preset can replace resolution,
+/// bitrate, frame rate and keyframe interval. Selecting the previous quality
+/// does not restore customized values.
 #[derive(Debug, Clone, Copy)]
 pub struct SetNdiQuality {
     inner: crate::command::SetNdiQuality,

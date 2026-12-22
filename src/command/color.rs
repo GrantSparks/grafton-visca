@@ -24,9 +24,8 @@ visca_command! {
 visca_command! {
     /// Red Channel Tuning command.
     ///
-    /// Fine-tunes the red channel gain for white balance adjustment.
-    /// This is typically used after setting a base white balance mode
-    /// to make small corrections.
+    /// Adjusts red trim in Auto, One Push or VAR white balance without
+    /// changing the stored manual gain.
     pub struct RedTuningCommand { level: RgbTuning };
     prefix = color::RED_TUNING_DIRECT;
     param = level.to_wire();
@@ -43,9 +42,8 @@ impl RedTuningCommand {
 visca_command! {
     /// Blue Channel Tuning command.
     ///
-    /// Fine-tunes the blue channel gain for white balance adjustment.
-    /// This is typically used after setting a base white balance mode
-    /// to make small corrections.
+    /// Adjusts blue trim in Auto, One Push or VAR white balance without
+    /// changing the stored manual gain.
     pub struct BlueTuningCommand { level: RgbTuning };
     prefix = color::BLUE_TUNING_DIRECT;
     param = level.to_wire();
@@ -237,11 +235,7 @@ mod tests {
             let cmd = RedTuningCommand::new(tuning);
             let bytes = crate::command::test_wire_bytes(&cmd, crate::camera_id::CameraId::CAMERA_1)
                 .unwrap();
-            assert_eq!(bytes.len(), 9);
-            assert_eq!(bytes[0..6], [0x81, 0x01, 0x04, 0x43, 0x00, 0x00]);
-            assert_eq!(bytes[6], 0x00);
-            assert_eq!(bytes[7], (level + 10) as u8);
-            assert_eq!(bytes[8], 0xFF);
+            assert_eq!(bytes, [0x81, 0x0A, 0x01, 0x12, (level + 10) as u8, 0xFF]);
         }
 
         // Test invalid values - can't create invalid RgbTuning
@@ -257,11 +251,7 @@ mod tests {
             let cmd = BlueTuningCommand::new(tuning);
             let bytes = crate::command::test_wire_bytes(&cmd, crate::camera_id::CameraId::CAMERA_1)
                 .unwrap();
-            assert_eq!(bytes.len(), 9);
-            assert_eq!(bytes[0..6], [0x81, 0x01, 0x04, 0x44, 0x00, 0x00]);
-            assert_eq!(bytes[6], 0x00);
-            assert_eq!(bytes[7], (level + 10) as u8);
-            assert_eq!(bytes[8], 0xFF);
+            assert_eq!(bytes, [0x81, 0x0A, 0x01, 0x13, (level + 10) as u8, 0xFF]);
         }
 
         // Test invalid values - can't create invalid RgbTuning
@@ -496,7 +486,7 @@ mod tests {
         );
         assert_eq!(
             crate::command::test_wire_bytes(&red_min, crate::camera_id::CameraId::CAMERA_1)
-                .unwrap()[7],
+                .unwrap()[4],
             0x00
         );
 
@@ -506,7 +496,7 @@ mod tests {
         );
         assert_eq!(
             crate::command::test_wire_bytes(&red_max, crate::camera_id::CameraId::CAMERA_1)
-                .unwrap()[7],
+                .unwrap()[4],
             0x14
         );
 
@@ -517,7 +507,7 @@ mod tests {
         );
         assert_eq!(
             crate::command::test_wire_bytes(&blue_min, crate::camera_id::CameraId::CAMERA_1)
-                .unwrap()[7],
+                .unwrap()[4],
             0x00
         );
 
@@ -528,7 +518,7 @@ mod tests {
         );
         assert_eq!(
             crate::command::test_wire_bytes(&blue_max, crate::camera_id::CameraId::CAMERA_1)
-                .unwrap()[7],
+                .unwrap()[4],
             0x14
         );
 
@@ -600,13 +590,13 @@ mod tests {
             let red_bytes =
                 crate::command::test_wire_bytes(&red_cmd, crate::camera_id::CameraId::CAMERA_1)
                     .unwrap();
-            assert_eq!(red_bytes[7], expected);
+            assert_eq!(red_bytes[4], expected);
 
             let blue_cmd = BlueTuningCommand::new(RgbTuning::new(level).unwrap());
             let blue_bytes =
                 crate::command::test_wire_bytes(&blue_cmd, crate::camera_id::CameraId::CAMERA_1)
                     .unwrap();
-            assert_eq!(blue_bytes[7], expected);
+            assert_eq!(blue_bytes[4], expected);
         }
     }
 }

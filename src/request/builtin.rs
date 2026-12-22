@@ -1137,7 +1137,7 @@ builtin_request! {
         },
     };
     crate::command::streaming_wire::SetNdiQuality => NdiQuality: Plain {
-        size: 6,
+        size: 5,
         policy: (Network, Standard, Normal),
     };
     crate::command::tally_wire::TallyBrightLo => TallyBrightLow: Plain { size: 8 };
@@ -1191,8 +1191,8 @@ builtin_request! {
     };
     crate::command::gain::GainLimitCommand => GainLimit: Plain { size: 6 };
     crate::command::color::OnePushTriggerCommand => OnePushWhiteBalanceTrigger: Plain { size: 6 };
-    crate::command::color::RedTuningCommand => RedTuning: Plain { size: 9 };
-    crate::command::color::BlueTuningCommand => BlueTuning: Plain { size: 9 };
+    crate::command::color::RedTuningCommand => RedTuning: Plain { size: 6 };
+    crate::command::color::BlueTuningCommand => BlueTuning: Plain { size: 6 };
     crate::command::color::SaturationCommand => Saturation: Plain { size: 9 };
     crate::command::color::HueCommand => Hue: Plain { size: 9 };
     crate::command::color::ColorTemperature => ColorTemperatureReset: Plain {
@@ -4056,7 +4056,7 @@ mod tests {
             SubmissionClass::Normal,
         );
         assert_policy::<SetNdiQuality>(
-            6,
+            5,
             CommandTimeoutClass::Network,
             CommandRetryClass::Standard,
             SubmissionClass::Normal,
@@ -4154,6 +4154,16 @@ mod tests {
             .write_into(CameraId::CAMERA_1, &mut buffer)
             .expect("request must fit its declared maximum size");
         assert_eq!(written, expected);
+    }
+
+    #[test]
+    fn ptzoptics_tuning_and_ndi_requests_fit_their_short_frames() {
+        use crate::command::{streaming, white_balance};
+        use crate::types::RgbTuning;
+
+        assert_exact_declared_wire_size(&white_balance::SetRedTuning::new(RgbTuning::MAX), 6);
+        assert_exact_declared_wire_size(&white_balance::SetBlueTuning::new(RgbTuning::MAX), 6);
+        assert_exact_declared_wire_size(&streaming::SetNdiQuality::new(NdiQuality::Off), 5);
     }
 
     #[test]

@@ -113,6 +113,10 @@ impl std::fmt::Debug for ViscaCameraSimulator {
     }
 }
 
+// PTZOptics G2 gain reset values (R23, p. 1).
+const RED_GAIN_RESET: u8 = 226;
+const BLUE_GAIN_RESET: u8 = 188;
+
 /// Simulated camera state for generating inquiry responses
 #[derive(Debug, Clone)]
 struct CameraState {
@@ -142,9 +146,10 @@ struct CameraState {
     // White balance
     white_balance_mode: u8,
     white_balance_sensitivity: u8,
-    // Gain and signed tuning are two interpretations of each wire register.
     red_gain: u8,
     blue_gain: u8,
+    red_tuning: u8,
+    blue_tuning: u8,
     color_temperature: u16,
 
     // Image adjustments
@@ -200,8 +205,10 @@ impl Default for CameraState {
             anti_flicker: 0x00,
             white_balance_mode: 0x00,        // Auto
             white_balance_sensitivity: 0x01, // Normal
-            red_gain: RgbTuning::NEUTRAL.to_wire(),
-            blue_gain: RgbTuning::NEUTRAL.to_wire(),
+            red_gain: RED_GAIN_RESET,
+            blue_gain: BLUE_GAIN_RESET,
+            red_tuning: RgbTuning::NEUTRAL.to_wire(),
+            blue_tuning: RgbTuning::NEUTRAL.to_wire(),
             color_temperature: 3, // VISCA value 3 = 2800K
             contrast: 0x09,
             luminance: 0x06,
@@ -248,6 +255,8 @@ enum CommandEffect {
     WhiteBalanceSensitivity(u8),
     RedGain(u8),
     BlueGain(u8),
+    RedTuning(u8),
+    BlueTuning(u8),
     ColorTemperature(u16),
     Contrast(u8),
     Luminance(u8),
@@ -323,6 +332,8 @@ impl CommandEffect {
                 })
             }
             [0x2A, 0x02, 0xA0, 0x04, value @ (0x02 | 0x03)] => Some(Self::UsbAudio(*value == 0x02)),
+            [0x0A, 0x01, 0x12, code @ 0..=0x14] => Some(Self::RedTuning(*code)),
+            [0x0A, 0x01, 0x13, code @ 0..=0x14] => Some(Self::BlueTuning(*code)),
             [0x01, 0x04, register, value @ ..] => match (*register, value) {
                 (0x00, [value @ (0x02 | 0x03)]) => Some(Self::Power(*value == 0x02)),
                 (0x3E, [value @ (0x02 | 0x03)]) => Some(Self::CompensationEnabled(*value == 0x02)),
@@ -335,8 +346,8 @@ impl CommandEffect {
                 (0x39, [value]) => Some(Self::ExposureMode(*value)),
                 (0x35, [value]) => Some(Self::WhiteBalance(*value)),
                 (0xA9, [value @ 0..=2]) => Some(Self::WhiteBalanceSensitivity(*value)),
-                (0x43, value) => Some(Self::RedGain(decode_channel(value)?)),
-                (0x44, value) => Some(Self::BlueGain(decode_channel(value)?)),
+                (0x43, [0, 0, p @ 0..=15, q @ 0..=15]) => Some(Self::RedGain(p << 4 | q)),
+                (0x44, [0, 0, p @ 0..=15, q @ 0..=15]) => Some(Self::BlueGain(p << 4 | q)),
                 (0x5B, [value @ 0..=4]) => Some(Self::Gamma(*value)),
                 (0x05, [value @ (0x02 | 0x03)]) => Some(Self::SharpnessMode(*value)),
                 (0x42, [0, 0, 0, value @ 0..=15]) => Some(Self::Sharpness(*value)),
@@ -432,6 +443,8 @@ impl CommandEffect {
             Self::WhiteBalanceSensitivity(value) => state.white_balance_sensitivity = value,
             Self::RedGain(value) => state.red_gain = value,
             Self::BlueGain(value) => state.blue_gain = value,
+            Self::RedTuning(value) => state.red_tuning = value,
+            Self::BlueTuning(value) => state.blue_tuning = value,
             Self::ColorTemperature(value) => state.color_temperature = value,
             Self::Contrast(value) => state.contrast = value,
             Self::Luminance(value) => state.luminance = value,
@@ -462,11 +475,9 @@ impl CommandEffect {
             Self::AdjustShutter(step) => step.adjust_byte(&mut state.shutter_speed, 1, 255),
             Self::AdjustBrightness(step) => step.adjust_byte(&mut state.brightness, 7, 255),
             Self::AdjustGain(step) => step.adjust_byte(&mut state.gain_level, 0, 255),
-            Self::AdjustRedGain(step) => {
-                step.adjust_byte(&mut state.red_gain, RgbTuning::NEUTRAL.to_wire(), 255)
-            }
+            Self::AdjustRedGain(step) => step.adjust_byte(&mut state.red_gain, RED_GAIN_RESET, 255),
             Self::AdjustBlueGain(step) => {
-                step.adjust_byte(&mut state.blue_gain, RgbTuning::NEUTRAL.to_wire(), 255)
+                step.adjust_byte(&mut state.blue_gain, BLUE_GAIN_RESET, 255)
             }
             Self::AdjustSharpness(step) => step.adjust_byte(&mut state.sharpness, 7, 15),
             Self::AdjustColorTemperature(step) => {
@@ -475,16 +486,6 @@ impl CommandEffect {
                         .expect("adjustment stays in the register range")
             }
         }
-    }
-}
-
-/// PTZOptics writes a tuning code in one byte, including codes 16..=20.
-/// A direct gain write uses two nibbles. Both inquiries return four nibbles.
-fn decode_channel(bytes: &[u8]) -> Option<u8> {
-    match bytes {
-        [0, 0, 0, code @ 0..=20] => Some(*code),
-        [0, 0, high @ 0..=15, low @ 0..=15] => Some(high << 4 | low),
-        _ => None,
     }
 }
 
@@ -874,6 +875,12 @@ impl ViscaCameraSimulator {
             (Some(0x04), Some(0xA9)) => {
                 Some(frames::inquiry_reply(&[state.white_balance_sensitivity]))
             }
+            (Some(0x04), Some(0x12)) => Some(frames::inquiry_reply(&encode_position(
+                state.red_tuning.into(),
+            ))),
+            (Some(0x04), Some(0x13)) => Some(frames::inquiry_reply(&encode_position(
+                state.blue_tuning.into(),
+            ))),
             (Some(0x04), Some(0x43)) => Some(frames::inquiry_reply(&encode_position(
                 state.red_gain.into(),
             ))),
@@ -1573,12 +1580,8 @@ mod tests {
             (0x33, &[2], &[2]),
             (0x35, &[4], &[4]),
             (0xA9, &[2], &[2]),
-            // Gain uses two nibbles. Tuning uses one byte on the same
-            // register, even when the tuning code exceeds a nibble.
             (0x43, &[0, 0, 0x0E, 0x09], &[0, 0, 0x0E, 0x09]),
-            (0x43, &[0, 0, 0, 0x14], &[0, 0, 1, 4]),
             (0x44, &[0, 0, 1, 2], &[0, 0, 1, 2]),
-            (0x44, &[0, 0, 0, 0x11], &[0, 0, 1, 1]),
             (0x5B, &[4], &[4]),
             (0x05, &[3], &[3]),
             (0x42, &[0, 0, 0, 15], &[0, 0, 0, 15]),
@@ -1628,6 +1631,35 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn g2_gain_and_tuning_keep_independent_values() {
+        let mut simulator = ViscaCameraSimulator::default();
+        for (gain, tuning, reset, code) in [(0x43, 0x12, 226, 0x14), (0x44, 0x13, 188, 0x10)] {
+            let read_gain = [0x81, 9, 4, gain, 0xff];
+            let read_tuning = [0x81, 9, 4, tuning, 0xff];
+            let gain_default = frames::inquiry_reply(&[0, 0, reset >> 4, reset & 0x0f]);
+            let adjusted = frames::inquiry_reply(&[0, 0, code >> 4, code & 0x0f]);
+            assert_eq!(inquire(&mut simulator, &read_gain).await, gain_default);
+            assert_eq!(
+                inquire(&mut simulator, &read_tuning).await,
+                frames::inquiry_reply(&[0, 0, 0, 10])
+            );
+            complete(&mut simulator, &[0x81, 0x0a, 1, tuning, code, 0xff]).await;
+            assert_eq!(inquire(&mut simulator, &read_tuning).await, adjusted);
+            assert_eq!(inquire(&mut simulator, &read_gain).await, gain_default);
+
+            complete(&mut simulator, &[0x81, 1, 4, gain, 0, 0, 0, 7, 0xff]).await;
+            assert_eq!(
+                inquire(&mut simulator, &read_gain).await,
+                frames::inquiry_reply(&[0, 0, 0, 7])
+            );
+            assert_eq!(inquire(&mut simulator, &read_tuning).await, adjusted);
+            // A full byte cannot occupy the low nibble of a gain command.
+            assert!(CommandEffect::parse(&[0x81, 1, 4, gain, 0, 0, 0, code, 0xff]).is_none());
+            assert!(CommandEffect::parse(&[0x81, 0x0a, 1, tuning, 0x15, 0xff]).is_none());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn g2_steps_and_distinct_inquiry_opcodes_follow_completed_writes() {
         let mut simulator = ViscaCameraSimulator::default();
         complete(&mut simulator, &[0x81, 1, 4, 0x23, 1, 0xff]).await;
@@ -1642,12 +1674,12 @@ mod tests {
                 [0x90, 0x50, display, 0xff]
             );
         }
-        for (step, position, reset) in [(2, 0x42, 7), (3, 0x43, 10), (4, 0x44, 10)] {
+        for (step, position, reset) in [(2, 0x42, 7), (3, 0x43, 226), (4, 0x44, 188)] {
             for (action, expected) in [(2, reset + 1), (3, reset), (3, reset - 1), (0, reset)] {
                 complete(&mut simulator, &[0x81, 1, 4, step, action, 0xff]).await;
                 assert_eq!(
                     inquire(&mut simulator, &[0x81, 9, 4, position, 0xff]).await,
-                    [0x90, 0x50, 0, 0, 0, expected, 0xff]
+                    [0x90, 0x50, 0, 0, expected >> 4, expected & 0x0f, 0xff]
                 );
             }
         }

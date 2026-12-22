@@ -238,20 +238,20 @@ AWBSensitivity[Low]	81 01 04 A9 02 FF
 OnePushTrigger	81 01 04 10 05 FF
 RedTuning[-11]	CTOR_ERR(ParameterOutOfRange { parameter: "RgbTuning", value: -11, min: -10, max: 10 })
 BlueTuning[-11]	CTOR_ERR(ParameterOutOfRange { parameter: "RgbTuning", value: -11, min: -10, max: 10 })
-RedTuning[-10]	81 01 04 43 00 00 00 00 FF
-BlueTuning[-10]	81 01 04 44 00 00 00 00 FF
-RedTuning[-5]	81 01 04 43 00 00 00 05 FF
-BlueTuning[-5]	81 01 04 44 00 00 00 05 FF
-RedTuning[-1]	81 01 04 43 00 00 00 09 FF
-BlueTuning[-1]	81 01 04 44 00 00 00 09 FF
-RedTuning[0]	81 01 04 43 00 00 00 0A FF
-BlueTuning[0]	81 01 04 44 00 00 00 0A FF
-RedTuning[1]	81 01 04 43 00 00 00 0B FF
-BlueTuning[1]	81 01 04 44 00 00 00 0B FF
-RedTuning[5]	81 01 04 43 00 00 00 0F FF
-BlueTuning[5]	81 01 04 44 00 00 00 0F FF
-RedTuning[10]	81 01 04 43 00 00 00 14 FF
-BlueTuning[10]	81 01 04 44 00 00 00 14 FF
+RedTuning[-10]	81 0A 01 12 00 FF
+BlueTuning[-10]	81 0A 01 13 00 FF
+RedTuning[-5]	81 0A 01 12 05 FF
+BlueTuning[-5]	81 0A 01 13 05 FF
+RedTuning[-1]	81 0A 01 12 09 FF
+BlueTuning[-1]	81 0A 01 13 09 FF
+RedTuning[0]	81 0A 01 12 0A FF
+BlueTuning[0]	81 0A 01 13 0A FF
+RedTuning[1]	81 0A 01 12 0B FF
+BlueTuning[1]	81 0A 01 13 0B FF
+RedTuning[5]	81 0A 01 12 0F FF
+BlueTuning[5]	81 0A 01 13 0F FF
+RedTuning[10]	81 0A 01 12 14 FF
+BlueTuning[10]	81 0A 01 13 14 FF
 RedTuning[11]	CTOR_ERR(ParameterOutOfRange { parameter: "RgbTuning", value: 11, min: -10, max: 10 })
 BlueTuning[11]	CTOR_ERR(ParameterOutOfRange { parameter: "RgbTuning", value: 11, min: -10, max: 10 })
 Saturation[00]	81 01 04 49 00 00 00 00 FF
@@ -382,10 +382,10 @@ DirectMenu[FF,81]	CTOR_ERR(InvalidParameter { parameter: "DirectMenuTarget", val
 DirectMenu[81,01]	CTOR_ERR(InvalidParameter { parameter: "DirectMenuTarget", value: "129", reason: "unknown wire value" })
 Multicast::On	81 0B 01 23 01 FF
 Multicast::Off	81 0B 01 23 02 FF
-NdiQuality[High]	81 0B 01 01 01 FF
-NdiQuality[Medium]	81 0B 01 01 02 FF
-NdiQuality[Low]	81 0B 01 01 03 FF
-NdiQuality[Off]	81 0B 01 01 04 FF
+NdiQuality[High]	81 0B 01 01 FF
+NdiQuality[Medium]	81 0B 01 02 FF
+NdiQuality[Low]	81 0B 01 03 FF
+NdiQuality[Off]	81 0B 01 04 FF
 UsbAudio::On	81 2A 02 A0 04 02 FF
 UsbAudio::Off	81 2A 02 A0 04 03 FF
 AddressSet	88 30 01 FF
@@ -490,7 +490,7 @@ AutoFocusSensitivityInquiry	81 09 04 58 FF
 AutoWhiteBalanceSensitivityInquiry	81 09 04 A9 FF
 BacklightInquiry	81 09 04 33 FF
 BlueGainInquiry	81 09 04 44 FF
-BlueTuningInquiry	81 09 04 44 FF
+BlueTuningInquiry	81 09 04 13 FF
 BrightnessInquiry	81 09 04 4D FF
 ColorTemperatureInquiry	81 09 04 20 FF
 ContrastInquiry	81 09 04 A2 FF
@@ -519,7 +519,7 @@ PanTiltPositionInquiry	81 09 06 12 FF
 PictureEffectInquiry	81 09 04 63 FF
 PowerInquiry	81 09 04 00 FF
 RedGainInquiry	81 09 04 43 FF
-RedTuningInquiry	81 09 04 43 FF
+RedTuningInquiry	81 09 04 12 FF
 SaturationInquiry	81 09 04 49 FF
 SharpnessModeInquiry	81 09 04 05 FF
 SharpnessPositionInquiry	81 09 04 42 FF

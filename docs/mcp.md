@@ -73,10 +73,10 @@ If asked to stop lectern, use the separate urgent tool.
 ```
 
 The [simulator](../src/testing/camera_simulator.rs) answers the G2 profile's
-inquiries and models selected state changes, including direct zoom. Red
-and blue gain share registers with the corresponding tuning controls.
-Tuning is the gain code minus ten for codes 0 through 20. A larger gain
-code is outside the tuning domain. Read gain directly in that case.
+inquiries and models selected state changes, including direct zoom. It
+stores red and blue tuning separately from manual gain. On PTZOptics
+cameras, tuning affects Auto, One Push and VAR (color temperature) white
+balance. Gain affects Manual white balance.
 
 Continuous drives, relative moves and preset recall leave simulated
 positions unchanged. The simulator does not model physical motion,

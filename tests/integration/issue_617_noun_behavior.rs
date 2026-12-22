@@ -77,6 +77,121 @@ fn probe_camera() -> FakeCamera {
     })
 }
 
+#[cfg(any(feature = "runtime-tokio", feature = "test-utils"))]
+mod ptzoptics {
+    use grafton_visca::{
+        config::SessionConfig,
+        profiles::{AnyProfile, ProfileId},
+        types::{IndividualCameraId, NdiQuality, RgbGain, RgbTuning},
+    };
+    use grafton_visca_test_support::facade_matrix;
+
+    use super::{frames, FakeCamera};
+
+    const PROFILES: [ProfileId; 3] = [
+        ProfileId::PtzOpticsG2,
+        ProfileId::PtzOpticsG3,
+        ProfileId::PtzOptics30x,
+    ];
+
+    // R23 pp. 1–2 and the R14 Exposure and Inquiries tables. Start with the
+    // 12X values from #1161, including a gain outside the tuning code range.
+    fn color_camera() -> FakeCamera {
+        let (mut red_gain, mut blue_gain) = (213, 177);
+        let (mut red_tuning, mut blue_tuning) = (0x0a, 0x0b);
+        FakeCamera::visca(move |packet, answer| {
+            match packet {
+                [0x81, 0x0a, 0x01, 0x12, code, 0xff] => red_tuning = *code,
+                [0x81, 0x0a, 0x01, 0x13, code, 0xff] => blue_tuning = *code,
+                [0x81, 0x01, 0x04, 0x43, 0, 0, p, q, 0xff] => red_gain = (p << 4) | q,
+                [0x81, 0x01, 0x04, 0x44, 0, 0, p, q, 0xff] => blue_gain = (p << 4) | q,
+                [0x81, 0x09, 0x04, register, 0xff] => {
+                    let value = match register {
+                        0x12 => red_tuning,
+                        0x13 => blue_tuning,
+                        0x43 => red_gain,
+                        0x44 => blue_gain,
+                        _ => {
+                            answer.reply(frames::syntax_error());
+                            return;
+                        }
+                    };
+                    answer.reply(frames::inquiry_reply(&[0, 0, value >> 4, value & 0x0f]));
+                    return;
+                }
+                _ => {
+                    answer.reply(frames::syntax_error());
+                    return;
+                }
+            }
+            answer.reply(frames::ack(1)).reply(frames::complete(1));
+        })
+    }
+
+    facade_matrix! {
+        paused:
+
+        fn tuning_round_trips_independently_of_gain() {
+            for profile in PROFILES {
+                let fake = color_camera();
+                let session = open!(fake, SessionConfig::new(profile.spec().unwrap())).unwrap();
+                let camera = session.camera::<AnyProfile>(IndividualCameraId::CAMERA_1).unwrap();
+                let wb = camera.white_balance();
+                assert_eq!(wait!(wb.red_tuning()).unwrap().value(), 0);
+                assert_eq!(fake.take_only_payload(), [0x81, 0x09, 0x04, 0x12, 0xff]);
+                assert_eq!(wait!(wb.blue_tuning()).unwrap().value(), 1);
+                assert_eq!(fake.take_only_payload(), [0x81, 0x09, 0x04, 0x13, 0xff]);
+
+                // Sweep in opposite directions to expose any channel mix-up.
+                for (code, level) in (0x00..=0x14).zip(-10..=10) {
+                    let red = RgbTuning::new(level).unwrap();
+                    let blue = RgbTuning::new(-level).unwrap();
+                    wait!(wb.set_red_tuning(red)).unwrap();
+                    assert_eq!(fake.take_only_payload(), [0x81, 0x0a, 0x01, 0x12, code, 0xff]);
+                    wait!(wb.set_blue_tuning(blue)).unwrap();
+                    assert_eq!(fake.take_only_payload(), [0x81, 0x0a, 0x01, 0x13, 0x14 - code, 0xff]);
+                    assert_eq!(wait!(wb.red_tuning()).unwrap(), red);
+                    assert_eq!(wait!(wb.blue_tuning()).unwrap(), blue);
+                    assert_eq!(wait!(wb.red_gain()).unwrap().value(), 213);
+                    assert_eq!(wait!(wb.blue_gain()).unwrap().value(), 177);
+                    assert_eq!(fake.take_payloads(), [
+                        [0x81, 0x09, 0x04, 0x12, 0xff],
+                        [0x81, 0x09, 0x04, 0x13, 0xff],
+                        [0x81, 0x09, 0x04, 0x43, 0xff],
+                        [0x81, 0x09, 0x04, 0x44, 0xff],
+                    ]);
+                }
+
+                wait!(wb.set_red_gain(RgbGain::new(226).unwrap())).unwrap();
+                wait!(wb.set_blue_gain(RgbGain::new(188).unwrap())).unwrap();
+                assert_eq!(wait!(wb.red_gain()).unwrap().value(), 226);
+                assert_eq!(wait!(wb.blue_gain()).unwrap().value(), 188);
+                assert_eq!(wait!(wb.red_tuning()).unwrap(), RgbTuning::MAX);
+                assert_eq!(wait!(wb.blue_tuning()).unwrap(), RgbTuning::MIN);
+                session.shutdown().unwrap();
+            }
+        }
+
+        fn ndi_quality_uses_the_five_byte_video_template_command() {
+            for profile in PROFILES {
+                let fake = FakeCamera::acking(1);
+                let session = open!(fake, SessionConfig::new(profile.spec().unwrap())).unwrap();
+                let camera = session.camera::<AnyProfile>(IndividualCameraId::CAMERA_1).unwrap();
+                for (quality, selector) in [
+                    (NdiQuality::High, 0x01),
+                    (NdiQuality::Medium, 0x02),
+                    (NdiQuality::Low, 0x03),
+                    (NdiQuality::Off, 0x04),
+                ] {
+                    wait!(camera.streaming().set_ndi_quality(quality)).unwrap();
+                    assert_eq!(fake.take_only_payload(), [0x81, 0x0b, 0x01, selector, 0xff]);
+                }
+                session.shutdown().unwrap();
+            }
+        }
+    }
+}
+
 #[cfg(feature = "blocking")]
 mod blocking_surface {
     use grafton_visca::{
