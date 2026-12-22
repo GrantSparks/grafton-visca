@@ -7,23 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-
-- On `PtzOpticsG2`, `PtzOpticsG3` and `PtzOptics30x`, red and blue tuning
-  now read and write independent trims for Auto, One Push and VAR white
-  balance. Earlier tuning calls read or overwrote the stored manual gains,
-  even when setting a neutral trim. This corrects the shared-register claim
-  published for #688 in #707. Check your saved gains before switching to
-  Manual. If you relied on the old effect, use `set_red_gain` and
-  `set_blue_gain` (#1161).
-- `set_ndi_quality` now sends the documented five-byte PTZOptics command,
-  correcting the six-byte form recorded in #688. **Save custom encoder
-  settings first.** A call that previously failed can now apply a camera
-  preset that replaces resolution, bitrate, frame rate and keyframe interval.
-  Returning to the previous quality does not restore custom values (#1161).
-
-## [2.1.0] - 2026-12-21
-
 MCP is opt-in. The default blocking build and Rust 1.98 minimum are unchanged.
 
 **Upgrading PTZOptics G2 installations.** Check saved shots before use.
@@ -49,6 +32,21 @@ unchanged. See the [migration steps](docs/camera_profile_support.md#ptzoptics-g2
 - `ViscaCameraSimulator` now answers the remaining G2 inquiries used in
   rehearsal, including anti-flicker, menu visibility, flip, gamma,
   sharpness, white-balance sensitivity and channel gain and tuning (#1158).
+
+### Changed
+
+- On `PtzOpticsG2`, `PtzOpticsG3` and `PtzOptics30x`, red and blue tuning
+  now read and write independent trims for Auto, One Push and VAR white
+  balance. Earlier tuning calls read or overwrote the stored manual gains,
+  even when setting a neutral trim. This corrects the shared-register claim
+  published for #688 in #707. Check your saved gains before switching to
+  Manual. If you relied on the old effect, use `set_red_gain` and
+  `set_blue_gain` (#1161).
+- `set_ndi_quality` now sends the documented five-byte PTZOptics command,
+  correcting the six-byte form recorded in #688. **Save custom encoder
+  settings first.** A call that previously failed can now apply a camera
+  preset that replaces resolution, bitrate, frame rate and keyframe interval.
+  Returning to the previous quality does not restore custom values (#1161).
 
 ### Fixed
 
