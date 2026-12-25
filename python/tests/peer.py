@@ -32,6 +32,14 @@ POWER = wire("PowerInquiry")
 PAN = wire("PanTiltPositionInquiry")
 ZOOM = wire("ZoomPositionInquiry")
 FOCUS = wire("FocusPositionInquiry")
+HOME = wire("PanTilt::Home")
+SET_FOCUS = wire("Focus::Position[1234]")
+SET_ZOOM = bytes.fromhex("81 01 04 47 01 00 00 00 ff")
+ZOOM_STOP = wire("Zoom::Stop")
+FOCUS_STOP = wire("Focus::Stop")
+PAN_STOP = bytes.fromhex("81 01 06 01 0c 0a 03 03 ff")
+CANCEL = bytes.fromhex("81 21 ff")
+CANCELLED = bytes.fromhex("90 61 04 ff")
 ACK = bytes.fromhex("90 41 ff")
 COMPLETE = bytes.fromhex("90 51 ff")
 REJECT = bytes.fromhex("90 60 02 ff")
@@ -175,9 +183,14 @@ class Peer(Transcript):
         for response in self.respond(frame):
             self.reply(response)
 
-    def reply(self, data):
+    def reply(self, data, *, sequence=None):
         if self.transport == "udp":
-            header = struct.pack(">HHI", 0x0111, len(data), self.sequence)
+            header = struct.pack(
+                ">HHI",
+                0x0111,
+                len(data),
+                self.sequence if sequence is None else sequence,
+            )
             self.sock.sendto(header + data, self.remote)
         elif self.conn:
             self.conn.sendall(data)

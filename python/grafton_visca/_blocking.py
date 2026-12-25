@@ -1,13 +1,15 @@
 """Blocking camera views backed by one native owner per connection."""
 
+import json
 from collections.abc import Iterable
 from threading import Lock
 from types import TracebackType
-from typing import Self
+from typing import Generic, Self, TypeVar
 
 from . import _native
 from ._connection import Target, _closed, _Connection, _note_close_error, _target
 from ._errors import _call
+from ._motion import CancellationOutcome, HaltReport, Settlement, _halt, _settlement
 from ._profiles import Mount, Profile
 from ._values import FocusPosition, PanTiltPosition, PowerStatus, ZoomPosition
 
@@ -81,6 +83,45 @@ class _Session:
             _note_close_error(exc, close)
 
 
+_Receipt = TypeVar("_Receipt", _native.Applied, _native.TargetedReceipt)
+
+
+class _Operation(Generic[_Receipt]):
+    """One reusable Rust receipt. Dropping it detaches the observer."""
+
+    def __init__(self, owner: _Owner, receipt: _Receipt) -> None:
+        self._owner = owner
+        self._receipt: _Receipt = receipt
+
+    @property
+    def id(self) -> int:
+        """Stable admission identifier within this session."""
+        return int(self._receipt.id)
+
+    def applied(self, timeout: float | None = None) -> None:
+        """Wait for application, in seconds. A timeout leaves the receipt live."""
+        self._owner.check()
+        _call(self._receipt.applied, timeout)
+
+    def cancel(self, timeout: float | None = None) -> CancellationOutcome:
+        """Request protocol cancellation once. This does not issue STOP."""
+        self._owner.check()
+        return CancellationOutcome(json.loads(_call(self._receipt.cancel, timeout)))
+
+
+class AppliedOperation(_Operation[_native.Applied]):
+    """An operation with application evidence only."""
+
+
+class TargetedOperation(_Operation[_native.TargetedReceipt]):
+    """An operation with separate application and settlement evidence."""
+
+    def settled(self, timeout: float | None = None) -> Settlement:
+        """Observe profile completion or sampled stability for up to timeout seconds."""
+        self._owner.check()
+        return _settlement(_call(self._receipt.settled, timeout))
+
+
 class _View:
     def __init__(self, owner: _Owner, camera: _native.Camera) -> None:
         self._owner = owner
@@ -107,6 +148,60 @@ class PanTilt(_View):
         """Query a fresh position using the registered coordinate conversion."""
         return PanTiltPosition(*_call(self._live.pan_tilt_position))
 
+    def home(self) -> TargetedOperation:
+        """Submit a move to the camera's home position."""
+        return TargetedOperation(self._owner, _call(self._live.home))
+
+    def reset(self) -> TargetedOperation:
+        """Submit the profile's pan/tilt reset operation."""
+        return TargetedOperation(self._owner, _call(self._live.reset))
+
+    def absolute(
+        self,
+        pan_degrees: float,
+        tilt_degrees: float,
+        *,
+        pan_speed: int,
+        tilt_speed: int,
+    ) -> TargetedOperation:
+        """Move to angles in degrees at exact pan and tilt speed codes."""
+        return TargetedOperation(
+            self._owner,
+            _call(
+                self._live.pan_tilt_move,
+                False,
+                pan_degrees,
+                tilt_degrees,
+                pan_speed,
+                tilt_speed,
+            ),
+        )
+
+    def relative(
+        self,
+        pan_degrees: float,
+        tilt_degrees: float,
+        *,
+        pan_speed: int,
+        tilt_speed: int,
+    ) -> TargetedOperation:
+        """Move by offsets in degrees at exact pan and tilt speed codes."""
+        return TargetedOperation(
+            self._owner,
+            _call(
+                self._live.pan_tilt_move,
+                True,
+                pan_degrees,
+                tilt_degrees,
+                pan_speed,
+                tilt_speed,
+            ),
+        )
+
+    def stop(self) -> AppliedOperation:
+        """Submit a pan/tilt STOP on the urgent path."""
+        return AppliedOperation(self._owner, _call(self._live.pan_tilt_stop))
+
 
 class Zoom(_View):
     """Zoom lens controls using exact VISCA codes."""
@@ -115,6 +210,16 @@ class Zoom(_View):
         """Read the current zoom register from the camera."""
         return ZoomPosition(_call(self._live.zoom_position))
 
+    def set_position(self, zoom_code: int) -> TargetedOperation:
+        """Submit an exact lens register code within the profile limits."""
+        return TargetedOperation(self._owner, _call(self._live.set_zoom, zoom_code))
+
+    def stop(self, *, high_resolution: bool = False) -> AppliedOperation:
+        """Submit standard or high-resolution zoom STOP."""
+        return AppliedOperation(
+            self._owner, _call(self._live.zoom_stop, high_resolution)
+        )
+
 
 class Focus(_View):
     """Focus controls using exact VISCA codes."""
@@ -122,6 +227,34 @@ class Focus(_View):
     def position(self) -> FocusPosition:
         """Read the current focus register from the camera."""
         return FocusPosition(_call(self._live.focus_position))
+
+    def set_position(self, focus_code: int) -> TargetedOperation:
+        """Submit a direct focus register code."""
+        return TargetedOperation(self._owner, _call(self._live.set_focus, focus_code))
+
+    def infinity(self) -> TargetedOperation:
+        """Request infinity focus where supported."""
+        return TargetedOperation(self._owner, _call(self._live.infinity))
+
+    def stop(self) -> AppliedOperation:
+        """Submit a manual focus STOP."""
+        return AppliedOperation(self._owner, _call(self._live.focus_stop))
+
+
+class Presets(_View):
+    """Stored camera positions."""
+
+    def recall(self, number: int) -> TargetedOperation:
+        """Recall a zero-based preset supported by this camera."""
+        return TargetedOperation(self._owner, _call(self._live.recall, number))
+
+
+class Motion(_View):
+    """Urgent control of the camera's movement axes."""
+
+    def stop_all(self) -> HaltReport:
+        """Fence older motion and report every axis, including partial failures."""
+        return _halt(json.loads(_call(self._live.stop_all)))
 
 
 class Camera(_Session):
@@ -135,6 +268,8 @@ class Camera(_Session):
         self.pan_tilt = PanTilt(owner, camera)
         self.zoom = Zoom(owner, camera)
         self.focus = Focus(owner, camera)
+        self.presets = Presets(owner, camera)
+        self.motion = Motion(owner, camera)
 
     @classmethod
     def tcp(

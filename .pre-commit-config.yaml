@@ -23,6 +23,7 @@ repos:
         entry: cargo +nightly-2026-08-26 fmt
         language: system
         types: [rust]
+        exclude: ^python/
         args: ["--all", "--", "--check"]
         pass_filenames: false
       - id: clippy-default
@@ -32,6 +33,19 @@ repos:
         language: system
         args: ["--all-targets", "--", "-D", "warnings"]
         types: [rust]
+        exclude: ^python/
+        pass_filenames: false
+      - id: fmt-python-native
+        name: fmt (Python extension)
+        entry: cargo +nightly-2026-08-26 fmt --manifest-path python/Cargo.toml --all -- --check
+        language: system
+        files: ^python/.*\.rs$
+        pass_filenames: false
+      - id: clippy-python-native
+        name: clippy (Python extension)
+        entry: cargo +1.98.0 clippy --manifest-path python/Cargo.toml --lib --locked --no-deps -- -D warnings
+        language: system
+        files: ^python/.*\.rs$
         pass_filenames: false
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v4.6.0

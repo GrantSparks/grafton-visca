@@ -68,3 +68,48 @@ Catch `ViscaError` and inspect `kind`, `stage`, `certainty`, `recovery` and
 `retry_after_seconds`. Where the protocol gives no stage or certainty the
 corresponding value is `None`. Only `Recovery.RESUBMIT` permits repeating
 a command. Reconcile an uncertain result by checking current state.
+
+## Movement and recovery
+
+Keep the entire movement area clear. Use `pan_tilt.home()`,
+`pan_tilt.reset()`, `pan_tilt.absolute(pan_degrees, tilt_degrees, pan_speed=…,
+tilt_speed=…)`, `pan_tilt.relative(...)`, `zoom.set_position(zoom_code)`,
+`focus.set_position(focus_code)`, `focus.infinity()` or
+`presets.recall(number)` where supported. Speeds are exact protocol codes
+and presets are zero-based. Rust validates the selected profile, mount and
+ranges before dispatch.
+
+[The movement example](examples/movement.py) waits twice on one receipt.
+
+```python
+from grafton_visca import ObservationTimeout
+
+move = camera.pan_tilt.home()
+move.applied(timeout=2.0)
+try:
+    evidence = move.settled(timeout=1.0)
+except ObservationTimeout:
+    evidence = move.settled(timeout=5.0)
+```
+
+| Evidence | What to do |
+| --- | --- |
+| A returned operation | Save its session-local `id` and retain the handle. Admission can precede the write and ACK. |
+| ACK | A command socket has accepted the request. Keep waiting for application. |
+| `applied()` succeeds | The command completed at the protocol level. Wait for settlement on a targeted move if needed. |
+| `ProfileCompletion` | The selected profile treats completion as settlement for these axes. |
+| `ObservedStable` | Compare `window_seconds` and the raw-code `tolerance` with the application's requirements. A stationary camera can still be away from its target. |
+| `ObservationTimeout` | Wait again on **the same receipt**. The timeout in seconds bounds observation only. A second settlement attempt can request new samples. |
+| `Superseded` | Later motion or a halt prevents attribution. Check the affected axes and current position before acting. |
+| `SettlementObservationFailed` | The move applied. Examine `failure.cause` and make a fresh inquiry without replaying the move. |
+| `ConcurrentWaitError` | One waiter owns this receipt. Finish that wait or issue a separate urgent STOP. Other operations and cameras remain available. |
+| `cancel()` returns `CANCELLED` or `COMPLETED` | Cancellation or completion won. A second call observes that same intent. Neither outcome establishes physical rest. |
+| `CancellationNotSupported` or a failed cancellation | Keep the receipt to observe the original command. Reconcile any uncertain result independently. |
+
+Dropping the receipt detaches observation. Use `pan_tilt.stop()`,
+`zoom.stop()`, `zoom.stop(high_resolution=True)` or `focus.stop()` to get
+an applied-only receipt. For an emergency halt call
+`camera.motion.stop_all()`. Its urgent path fences older queued movement.
+Inspect `pan_tilt`, `zoom` and `focus` in the resulting `HaltReport` even
+after one success. A failed axis retains its own `failure`. An unsupported
+axis may need separate intervention. Verify rest independently.

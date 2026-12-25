@@ -1,5 +1,12 @@
-use grafton_visca::{blocking, profiles::AnyProfile, types::IndividualCameraId, wire::WireValue};
-use pyo3::prelude::*;
+use grafton_visca::{
+    blocking,
+    operation::{AppliedOnly, Kind, Targeted},
+    profiles::AnyProfile,
+    types::IndividualCameraId,
+    Result,
+};
+use pyo3::{prelude::*, IntoPyObjectExt};
+use std::sync::{Mutex, MutexGuard};
 
 use crate::{
     connection::{config, Target},
@@ -44,30 +51,56 @@ impl Session {
 #[pyclass(frozen, module = "grafton_visca._native")]
 pub struct Camera(blocking::Camera<AnyProfile>);
 
-#[pymethods]
 impl Camera {
-    fn power_status(&self, py: Python<'_>) -> PyResult<u8> {
-        py.detach(|| self.0.power().status().map(|status| status.to_wire()))
-            .map_err(native)
-    }
-
-    fn pan_tilt_position(&self, py: Python<'_>) -> PyResult<(f32, f32)> {
-        py.detach(|| {
-            self.0
-                .pan_tilt()
-                .position()
-                .map(|position| (position.pan.value(), position.tilt.value()))
-        })
-        .map_err(native)
-    }
-
-    fn zoom_position(&self, py: Python<'_>) -> PyResult<u16> {
-        py.detach(|| self.0.zoom().position().map(|position| position.value()))
-            .map_err(native)
-    }
-
-    fn focus_position(&self, py: Python<'_>) -> PyResult<u16> {
-        py.detach(|| self.0.focus().position().map(|position| position.value()))
-            .map_err(native)
+    fn run<'py, T: IntoPyObject<'py> + Send>(
+        &self,
+        py: Python<'py>,
+        call: impl FnOnce(blocking::Camera<AnyProfile>) -> Result<T> + Send,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        py.detach(|| call(self.0.clone()))
+            .map_err(native)?
+            .into_bound_py_any(py)
     }
 }
+
+struct Receipt<K: Kind> {
+    id: String,
+    operation: Mutex<blocking::Operation<K>>,
+}
+
+impl<K: Kind> Receipt<K> {
+    fn observe<'py, T: IntoPyObject<'py> + Send>(
+        &self,
+        py: Python<'py>,
+        wait: impl FnOnce(MutexGuard<'_, blocking::Operation<K>>) -> Result<T> + Send,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        py.detach(|| {
+            let receipt = self.operation.try_lock().map_err(|_| {
+                crate::ConcurrentWaitError::new_err("This operation already has a waiter")
+            })?;
+            wait(receipt).map_err(native)
+        })?
+        .into_bound_py_any(py)
+    }
+}
+
+macro_rules! receipt {
+    ($name:ident, $kind:ty) => {
+        #[pyclass(frozen, module = "grafton_visca._native")]
+        pub struct $name(Receipt<$kind>);
+
+        impl From<blocking::Operation<$kind>> for $name {
+            fn from(operation: blocking::Operation<$kind>) -> Self {
+                Self(Receipt {
+                    id: operation.id().to_string(),
+                    operation: Mutex::new(operation),
+                })
+            }
+        }
+    };
+}
+receipt!(Applied, AppliedOnly);
+receipt!(TargetedReceipt, Targeted);
+
+crate::methods::camera_methods!(Camera, Applied, TargetedReceipt, [], []);
+crate::methods::receipts!(Applied, TargetedReceipt, [], []);

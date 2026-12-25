@@ -7,6 +7,7 @@ from enum import StrEnum
 from typing import Any, ParamSpec, TypeVar
 
 from . import _native
+from ._values import Axes
 
 
 class ErrorKind(StrEnum):
@@ -67,6 +68,9 @@ class Failure:
     certainty: Certainty | None = None
     retry_after_seconds: float | None = None
     capacity: int | None = None
+    operation_id: int | None = None
+    axes: Axes | None = None
+    cause: "Failure | None" = None
 
 
 class ViscaError(Exception):
@@ -80,6 +84,8 @@ class ViscaError(Exception):
         self.certainty = failure.certainty
         self.recovery = failure.recovery
         self.retry_after_seconds = failure.retry_after_seconds
+        self.operation_id = failure.operation_id
+        self.axes = failure.axes
 
 
 class SessionClosed(ViscaError):
@@ -88,6 +94,26 @@ class SessionClosed(ViscaError):
 
 class QueueFull(ViscaError):
     """A bounded owner queue is full. Check failure.capacity."""
+
+
+class ObservationTimeout(ViscaError):
+    """The caller's observation expired. Wait again on the same receipt."""
+
+
+class Superseded(ViscaError):
+    """An overlapping move or STOP prevented attribution to this operation."""
+
+
+class CancellationNotSupported(ViscaError):
+    """The camera cannot cancel this transmission. The operation remains live."""
+
+
+class OperationCancelled(ViscaError):
+    """The camera or owner confirmed cancellation of this command."""
+
+
+class SettlementObservationFailed(ViscaError):
+    """Application succeeded but an inquiry for settlement evidence failed."""
 
 
 def _failure(data: dict[str, Any]) -> Failure:
@@ -106,14 +132,23 @@ def _failure(data: dict[str, Any]) -> Failure:
         certainty=Certainty(context["certainty"]) if context else None,
         retry_after_seconds=delay,
         capacity=data.get("capacity"),
+        operation_id=data.get("operation_id"),
+        axes=Axes(data["axes"]) if data.get("axes") else None,
+        cause=_failure(data["cause"]) if data.get("cause") else None,
     )
 
 
 def _translate(exc: _native.NativeError) -> ViscaError:
     data = json.loads(str(exc))
-    error_type = {"closed": SessionClosed, "queue_full": QueueFull}.get(
-        data.get("reason"), ViscaError
-    )
+    error_type = {
+        "closed": SessionClosed,
+        "queue_full": QueueFull,
+        "observation_timeout": ObservationTimeout,
+        "cancel_unsupported": CancellationNotSupported,
+        "cancelled": OperationCancelled,
+        "superseded": Superseded,
+        "settlement_failed": SettlementObservationFailed,
+    }.get(data.get("reason"), ViscaError)
     return error_type(_failure(data))
 
 

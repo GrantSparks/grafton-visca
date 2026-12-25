@@ -3,9 +3,16 @@
 mod blocking;
 mod connection;
 mod error;
+mod methods;
+mod motion;
 mod profiles;
 
 use pyo3::prelude::*;
+pyo3::create_exception!(
+    _native,
+    ConcurrentWaitError,
+    pyo3::exceptions::PyRuntimeError
+);
 
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -16,5 +23,11 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(profiles::registry, module)?)?;
     module.add_class::<blocking::Session>()?;
     module.add_class::<blocking::Camera>()?;
+    module.add_class::<blocking::Applied>()?;
+    module.add_class::<blocking::TargetedReceipt>()?;
+    module.add(
+        "ConcurrentWaitError",
+        module.py().get_type::<ConcurrentWaitError>(),
+    )?;
     Ok(())
 }
