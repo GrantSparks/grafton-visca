@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import argparse
+import json
 import os
 import re
 import subprocess
@@ -10,7 +12,20 @@ from pathlib import Path
 from zipfile import ZipFile
 
 
-def check(path: Path) -> None:
+def check_manylinux(report: dict) -> None:
+    # auditwheel computes these policies from the binary and its imports,
+    # independently of the filename chosen by the builder.
+    for key in ("overall_tag", "sym_tag"):
+        floor = re.fullmatch(r"manylinux_2_(\d+)_x86_64", report[key])
+        if not floor or int(floor[1]) > 17:
+            raise RuntimeError(
+                f"Linux release requires glibc 2.17 or earlier: {report[key]}"
+            )
+    if report["external_libs"] or report["unsupported_isa"]:
+        raise RuntimeError("Linux release needs extra shared libraries or CPU features")
+
+
+def check(path: Path, *, release: bool) -> None:
     if sys.platform == "linux":
         dynamic = subprocess.check_output(
             ["readelf", "-d", path], text=True, env={**os.environ, "LC_ALL": "C"}
@@ -27,6 +42,11 @@ def check(path: Path) -> None:
             "ld-linux-x86-64.so.2",
         }
     elif sys.platform == "darwin":
+        if release:
+            commands = subprocess.check_output(["otool", "-l", path], text=True)
+            minimum = re.findall(r"^\s*minos\s+(\S+)", commands, re.M)
+            if minimum != ["11.0"]:
+                raise RuntimeError(f"Unexpected macOS deployment target: {minimum}")
         # For a Mach-O dylib, -L also lists the image's own install name.
         # Remove only the LC_ID_DYLIB reported by -D, never other @rpaths.
         links = subprocess.check_output(["otool", "-L", path], text=True)
@@ -45,6 +65,12 @@ def check(path: Path) -> None:
         import pefile
 
         with pefile.PE(str(path)) as module:
+            if (
+                release
+                and module.FILE_HEADER.Machine
+                != pefile.MACHINE_TYPE["IMAGE_FILE_MACHINE_AMD64"]
+            ):
+                raise RuntimeError("Expected a Windows x86-64 extension")
             names = {
                 entry.dll.decode("ascii").lower()
                 for entry in module.DIRECTORY_ENTRY_IMPORT
@@ -67,11 +93,23 @@ def check(path: Path) -> None:
 
 
 if __name__ == "__main__":
-    with ZipFile(sys.argv[1]) as wheel:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path)
+    parser.add_argument("--release", action="store_true")
+    args = parser.parse_args()
+    if sys.platform == "linux":
+        output = subprocess.check_output(
+            [sys.executable, "-I", "-m", "auditwheel", "show", "--json", args.wheel],
+            text=True,
+        )
+        print(output, flush=True)
+        if args.release:
+            check_manylinux(json.loads(output))
+    with ZipFile(args.wheel) as wheel:
         (extension,) = [
             name for name in wheel.namelist() if name.endswith((".pyd", ".so"))
         ]
         path = Path("audit") / Path(extension).name
         path.parent.mkdir()
         path.write_bytes(wheel.read(extension))
-        check(path)
+        check(path, release=args.release)

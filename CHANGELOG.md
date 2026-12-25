@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The Rust 2.2.0 candidate adds bounded drives to the existing 2.1 API.
+The Python 0.1.0 package has an independent release cycle. See the
+[2.1 upgrade notes](docs/usage_2_0.md#upgrading-from-210) (#1177).
+
 ### Added
 
 - The isolated `grafton-visca` Python wheel exposes the Rust registry,
@@ -47,9 +51,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI and publication now use `actions/checkout` v7.0.1, and CI uploads artifacts
   with `actions/upload-artifact` v7.0.2. Both actions declare Node.js 24.
 - Existing Linux, Windows and macOS jobs check binary wheel installs on
-  standard CPython 3.11 and 3.15 when relevant inputs change. Windows runs
+  standard CPython 3.11 and 3.15 when relevant inputs change. Known
+  Linux-only fixtures skip the other two wheel builds. Windows runs
   the timing-sensitive STOP checks before overlapping wheel validation
-  with the remaining integration tests (#1165).
+  with the remaining integration tests (#1165, #1175).
+- Python release checks cover glibc 2.17 on Linux x86-64, Windows x86-64
+  and macOS 11 arm64 wheels. The release workflow verifies the complete
+  artifact set and rendered package description before publication (#1176).
 
 ## [2.1.0] - 2026-12-22
 

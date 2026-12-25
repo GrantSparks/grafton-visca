@@ -5,12 +5,31 @@ or serial on standard CPython 3.11 through 3.15.
 
 ## Installation and discovery
 
-Use the matching binary wheel for standard CPython. A wheel contains the
-native extension and type information. Running it requires neither Rust nor
-an MCP service. For a local wheel, run
-`python -m pip install --only-binary=:all: /path/to/the.whl`.
-This development package has its own version. `RUST_BUILD` records the Rust
-crate version, Git revision and compiler that produced the wheel.
+The wheel includes the native extension and type information. You need
+standard CPython 3.11 through 3.15 with the GIL enabled. The extension
+uses the `cp311-abi3` stable ABI. Rust and an MCP service are unnecessary.
+
+| System | CPU | Minimum platform | Release wheel tag |
+| --- | --- | --- | --- |
+| Linux | x86-64 | glibc 2.17 | `manylinux_2_17_x86_64` (also `manylinux2014_x86_64`) |
+| Windows | x86-64 | Windows 10 | `win_amd64` |
+| macOS | Apple silicon | macOS 11 | `macosx_11_0_arm64` |
+
+Use an interpreter built for the listed CPU and supported on your OS.
+The interpreter may require a newer system. There are no release wheels
+for musl (including Alpine), native Linux arm64, Intel macOS, Windows
+arm64, free-threaded CPython or PyPy. Development builds can require a
+newer Linux runtime.
+
+After publication, install from the package index with
+`python -m pip install --only-binary=:all: grafton-visca`. For a local
+artifact, replace the package name with the wheel path. If pip cannot
+find a matching distribution, check the published versions and compare
+`python -m pip debug --verbose` with the tags above. Check the interpreter
+and CPU in that environment, especially under emulation.
+
+The Python version is independent of the Rust release. `RUST_BUILD`
+records the linked crate version, Git revision and compiler.
 
 ```python
 from grafton_visca import Camera, Profile
@@ -23,7 +42,7 @@ with Camera.tcp("192.0.2.10", profile=profile) as camera:
     print(camera.focus.position())
 ```
 
-[Run the example](examples/inquiries.py) with a host or `host:port`.
+[Run the example](https://github.com/GrantSparks/grafton-visca/blob/python-v0.1.0/python/examples/inquiries.py) with a host or `host:port`.
 Each inquiry reads the camera again. Lens positions are exact register
 codes. Pan and tilt are degrees, positive right and up. Power can also
 report a circuit error. These calls never return a cached setting.
@@ -123,7 +142,7 @@ endpoint rounding. An offset within that span does not guarantee room to
 move from the current position. Unsupported or out-of-range requests raise
 `ViscaError`. These validation failures send no command.
 
-[The movement example](examples/movement.py) waits twice on one receipt.
+[The movement example](https://github.com/GrantSparks/grafton-visca/blob/python-v0.1.0/python/examples/movement.py) waits twice on one receipt.
 
 ```python
 from grafton_visca import ObservationTimeout
@@ -160,7 +179,7 @@ axis may need separate intervention. Verify rest independently.
 
 ## Asyncio and cancellation
 
-Use the application's running loop. The paired [camera example](examples/multi_camera.py)
+Use the application's running loop. The paired [camera example](https://github.com/GrantSparks/grafton-visca/blob/python-v0.1.0/python/examples/multi_camera.py)
 opens two connections and reads them concurrently.
 
 ```python
@@ -213,7 +232,7 @@ is cancelled. Other inquiries and urgent stops can proceed independently.
 
 ## Bounded continuous movement
 
-The [blocking and asyncio examples](examples/drive.py) use a 250 ms zoom.
+The [blocking and asyncio examples](https://github.com/GrantSparks/grafton-visca/blob/python-v0.1.0/python/examples/drive.py) use a 250 ms zoom.
 
 ```python
 from grafton_visca import ZoomDirection

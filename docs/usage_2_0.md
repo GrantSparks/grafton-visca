@@ -4,6 +4,24 @@ Use `Camera<P>` when the model is known at compile time or `Camera<AnyProfile>`
 when configuration selects the model. Blocking and async sessions expose the
 same camera controls.
 
+## Upgrading from 2.1.0
+
+The 2.2.0 candidate keeps the existing features, constructors, operation
+handles and Rust 1.98 minimum. Update both crates together if you import
+`grafton-visca-macros` directly. Existing receipt waits and protocol
+cancellation keep their meaning. Dropping an ordinary receipt still detaches.
+
+For a finite movement, replace a separate drive, sleep and STOP sequence
+with [`Camera::drive_for`](#bounded-continuous-motion). The session owner
+keeps the STOP deadline even if the observer disappears. Check the movement
+and STOP outcomes separately and drain abandoned results before reusing
+capacity. The non-exhaustive `HaltOutcome` now includes `NotRequested` for
+axes outside a bounded drive. `Unsupported` still indicates a missing STOP.
+
+On the FR7, explicitly release Push AF before pressing it again. A focus
+move or preset does not release the button. [MCP](mcp.md#compatibility)
+clients keep their existing tools, fields and units.
+
 ## Feature selection
 
 | Need | Cargo features |

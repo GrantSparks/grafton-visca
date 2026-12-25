@@ -10,9 +10,25 @@ device inventory, run record or sign-off (#1008).
 ## Python wheels
 
 The Python distribution has an independent version in `python/Cargo.toml`.
-Update its lockfile and the Unreleased record together. Bumping the Rust
-workspace version also requires refreshing the path packages in
-`python/Cargo.lock`. The PyO3 consumer stays unpublished on crates.io.
+When it changes, update the `python-v<version>` links to the examples in
+`python/README.md`, its lockfile and the Unreleased record together. The
+PyO3 consumer stays unpublished on crates.io.
+
+The [installation table](python/README.md#installation-and-discovery)
+defines the supported CPUs and system versions. Release builds use the
+locked Rust consumer and one optimized `cp311-abi3` extension per host.
+Linux uses Maturin 1.17.0 with Zig 0.17.1 to target
+`manylinux_2_17_x86_64`. Auditwheel checks the ELF policy and versioned
+symbols. macOS uses an arm64 deployment target of 11.0. The Windows
+extension targets x86-64. Development wheels may have newer Linux symbols.
+
+For a local rehearsal on one supported host, run
+`python3 python/scripts/check_wheel.py --release /path/to/empty-directory`
+from a clean checkout. This builds once, checks identity, ABI and native
+imports and runs offline installs on standard CPython 3.11 and 3.15.
+Both interpreters query a loopback camera with blocking and asyncio APIs
+and observe both disconnects. Only Linux runs the full consumer contracts
+and repeated drive checks.
 
 1. Wait for the complete main-push CI to succeed. For a release, configure
    the protected `pypi` environment and the
@@ -20,27 +36,36 @@ workspace version also requires refreshing the path packages in
    for `python-release.yml`. Confirm the distribution name and version.
    Create an annotated `python-v<version>` tag for that exact green
    commit, using the version from the Python Cargo manifest.
-2. Dispatch **Python wheel release** on that same main commit with
-   publication enabled. The workflow checks the tag and CI before building
-   one optimized `cp311-abi3` wheel each for Linux x86-64, Windows x86-64
-   and macOS arm64. For a standalone rehearsal, leave publication disabled.
-   Rehearsals need no tag and their artifacts stay in Actions.
-3. Before approving the `pypi` environment, review the ABI and serial
-   dependency audits, binary installs at the supported CPython bounds and
-   the longer Linux drive checks in this run. The wheel embeds the linked
-   Rust version, exact commit and compiler. The separate publisher verifies
-   the checksums and sends those same files unchanged. No checkout,
-   compiler or repository code runs in the publishing job.
+2. For a rehearsal, dispatch **Python wheel release** on green main
+   with `publish=false`. No tag is needed. Review the audits, hashes,
+   embedded revision, linked Rust version and compiler on each host.
+   Linux also installs the same wheel with networking disabled in the
+   pinned PyPA manylinux2014 image on glibc 2.17. This tests the loader
+   and runtime on the host kernel. It does not exercise camera hardware.
+3. The verification job checks the three downloaded wheels against their
+   original hashes, filenames, internal tags, versions, `Requires-Python`
+   and source revision. It runs strict Twine checks and verifies all four
+   example links in the rendered index description. Rehearsal artifacts
+   stay in Actions.
+4. For publication, dispatch with `publish=true` on the exact annotated
+   commit. The source gate checks the tag before the builds. Review the
+   verification summary and the tests from that run before approving the
+   protected `pypi` environment. The publisher checks the verified manifest
+   against the same downloaded files. It has no checkout or compiler and
+   runs no repository code.
 
 The instructions below apply to the two Rust crates.
 
 ## Version and changelog
 
-1. Choose the release version. The next release is `2.1.0`, following `2.0.0`.
+1. Choose the release version. The next release is `2.2.0`, following `2.1.0`.
 2. Set `[workspace.package].version` in `Cargo.toml`; the macro crate inherits
    this value from the workspace.
 3. Pin the main crate's `grafton-visca-macros` dependency to the exact same
-   version (`=2.1.0` for this release).
+   version (`=2.2.0` for this release). Update the exact dependency pins in
+   `tests/fixtures/phase4_renamed` and `tests/fixtures/downstream_2_0`, the
+   next tag in the CI release drift check and the two Rust path packages
+   in `python/Cargo.lock`. Leave the Python version independent.
 4. Keep the root `Cargo.lock` ignored: this is a library workspace and release
    validation must work from a clean clone without a tracked lockfile. The
    validator checks both package manifests and the exact macro dependency with
@@ -50,7 +75,7 @@ The instructions below apply to the two Rust crates.
 5. Keep the release notes under `## [Unreleased]` until the release commit is
    ready. Unreleased states the net change since the last published version
    (the newest `v<version>` tag), not the churn between candidates. At release
-   time, move them to `## [2.1.0] - YYYY-MM-DD` and
+   time, move them to `## [2.2.0] - YYYY-MM-DD` and
    restore an empty `Unreleased` heading. `validate-release.sh` requires an
    empty Unreleased section and the tag's dated heading first. Fold the notes
    from any unpublished dated section into Unreleased before the next cut.
@@ -77,8 +102,8 @@ Maintainers may run a local hardware smoke check when useful. Keep its notes
 and captures private; no public hardware record is required for publication.
 See the [optional smoke-check guidance](docs/hardware_release_checklist.md).
 
-Release tags must not carry semver build metadata: `v2.1.0+meta` has exactly
-the same precedence as `v2.1.0`, so the validator refuses metadata-bearing tags
+Release tags must not carry semver build metadata: `v2.2.0+meta` has exactly
+the same precedence as `v2.2.0`, so the validator refuses metadata-bearing tags
 rather than allowing one release to be published under two identities.
 
 Validate only a committed, clean candidate. Do not validate a convenient
@@ -90,8 +115,8 @@ change-record check covers the release delta instead of comparing `main` with
 itself:
 
 ```sh
-release_tag=v2.1.0
-previous_release_tag=v2.0.0
+release_tag=v2.2.0
+previous_release_tag=v2.1.0
 git fetch origin main --tags
 git switch --detach origin/main
 test -z "$(git status --porcelain=v1 --untracked-files=all)"
@@ -207,15 +232,15 @@ git fetch origin main --tags
 test "$(git rev-parse --verify origin/main^{commit})" = "$release_commit"
 git switch --detach "$release_commit"
 test -z "$(git status --porcelain=v1 --untracked-files=all)"
-bash .github/scripts/validate-release.sh v2.1.0 --test-package
-git tag -a v2.1.0 "$release_commit" -m "grafton-visca 2.1.0"
-git push origin v2.1.0
+bash .github/scripts/validate-release.sh v2.2.0 --test-package
+git tag -a v2.2.0 "$release_commit" -m "grafton-visca 2.2.0"
+git push origin v2.2.0
 ```
 
 Wait next for the CI run triggered by that **tag push** to complete
 successfully. A prior `main` run for the same commit is necessary but not
 sufficient: the tag run must report the exact workflow path,
-`.github/workflows/ci.yml`, `event=push`, `head_branch=v2.1.0`, and
+`.github/workflows/ci.yml`, `event=push`, `head_branch=v2.2.0`, and
 `head_sha=$release_commit`. Do not dispatch publication until that tag run is
 green. The publication workflow independently queries all pages of the Actions
 API and enforces the same exact tag-run identity before it can package either

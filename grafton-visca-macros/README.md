@@ -209,12 +209,13 @@ Downstream inquiries use the standard five-byte VISCA form.
 
 The macro crate follows the main crate's version. Most applications need only
 the main dependency and its re-exported macros. Direct macro-crate users must
-use matching versions:
+use matching versions. For the 2.2.0 release, use these pins once both
+crates are indexed.
 
 ```toml
 [dependencies]
-grafton-visca = "=2.1.0"
-grafton-visca-macros = "=2.1.0"
+grafton-visca = "=2.2.0"
+grafton-visca-macros = "=2.2.0"
 ```
 
 During a release, this macro crate is published and indexed before the
