@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The Rust 2.2.0 candidate adds bounded drives to the existing 2.1 API.
+The Python 0.1.0 package has an independent release cycle. See the
+[2.1 upgrade notes](docs/usage_2_0.md#upgrading-from-210) (#1177).
+
 ### Added
 
 - The isolated `grafton-visca` Python wheel exposes the Rust registry,

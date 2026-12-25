@@ -1,6 +1,6 @@
 # Downstream contract fixture
 
-This fixture checks the `2.1.0` API with Tokio, the async and Tokio serial
+This fixture checks the `2.2.0` API with Tokio, the async and Tokio serial
 facades, MCP over stdio and HTTP, serde, schemars, and ts-rs. It exercises
 the owner-backed Tokio constructor's `Send` contract, noun access, profile
 lowering, schema generation, serialization, and embedding a read-only

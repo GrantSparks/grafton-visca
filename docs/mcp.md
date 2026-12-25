@@ -510,6 +510,12 @@ or closing a session alone gives no assurance of rest.
 
 ## Compatibility
 
+The 2.2.0 candidate keeps the 2.1 tool names and request shapes.
+The shared owner enforces the same 1 through 10000 ms drive range.
+The output schema now includes that upper bound. For FR7 Push AF, wait
+for release or confirm an explicit release before starting another hold
+on the same camera. This also applies to an embedding host.
+
 The optional MCP features are a backward-compatible addition in 2.1.0
 under [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Existing applications can keep

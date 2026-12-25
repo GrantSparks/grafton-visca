@@ -36,11 +36,14 @@ The instructions below apply to the two Rust crates.
 
 ## Version and changelog
 
-1. Choose the release version. The next release is `2.1.0`, following `2.0.0`.
+1. Choose the release version. The next release is `2.2.0`, following `2.1.0`.
 2. Set `[workspace.package].version` in `Cargo.toml`; the macro crate inherits
    this value from the workspace.
 3. Pin the main crate's `grafton-visca-macros` dependency to the exact same
-   version (`=2.1.0` for this release).
+   version (`=2.2.0` for this release). Update the exact dependency pins in
+   `tests/fixtures/phase4_renamed` and `tests/fixtures/downstream_2_0`, the
+   next tag in the CI release drift check and the two Rust path packages
+   in `python/Cargo.lock`. Leave the Python version independent.
 4. Keep the root `Cargo.lock` ignored: this is a library workspace and release
    validation must work from a clean clone without a tracked lockfile. The
    validator checks both package manifests and the exact macro dependency with
@@ -50,7 +53,7 @@ The instructions below apply to the two Rust crates.
 5. Keep the release notes under `## [Unreleased]` until the release commit is
    ready. Unreleased states the net change since the last published version
    (the newest `v<version>` tag), not the churn between candidates. At release
-   time, move them to `## [2.1.0] - YYYY-MM-DD` and
+   time, move them to `## [2.2.0] - YYYY-MM-DD` and
    restore an empty `Unreleased` heading. `validate-release.sh` requires an
    empty Unreleased section and the tag's dated heading first. Fold the notes
    from any unpublished dated section into Unreleased before the next cut.
@@ -77,8 +80,8 @@ Maintainers may run a local hardware smoke check when useful. Keep its notes
 and captures private; no public hardware record is required for publication.
 See the [optional smoke-check guidance](docs/hardware_release_checklist.md).
 
-Release tags must not carry semver build metadata: `v2.1.0+meta` has exactly
-the same precedence as `v2.1.0`, so the validator refuses metadata-bearing tags
+Release tags must not carry semver build metadata: `v2.2.0+meta` has exactly
+the same precedence as `v2.2.0`, so the validator refuses metadata-bearing tags
 rather than allowing one release to be published under two identities.
 
 Validate only a committed, clean candidate. Do not validate a convenient
@@ -90,8 +93,8 @@ change-record check covers the release delta instead of comparing `main` with
 itself:
 
 ```sh
-release_tag=v2.1.0
-previous_release_tag=v2.0.0
+release_tag=v2.2.0
+previous_release_tag=v2.1.0
 git fetch origin main --tags
 git switch --detach origin/main
 test -z "$(git status --porcelain=v1 --untracked-files=all)"
@@ -207,15 +210,15 @@ git fetch origin main --tags
 test "$(git rev-parse --verify origin/main^{commit})" = "$release_commit"
 git switch --detach "$release_commit"
 test -z "$(git status --porcelain=v1 --untracked-files=all)"
-bash .github/scripts/validate-release.sh v2.1.0 --test-package
-git tag -a v2.1.0 "$release_commit" -m "grafton-visca 2.1.0"
-git push origin v2.1.0
+bash .github/scripts/validate-release.sh v2.2.0 --test-package
+git tag -a v2.2.0 "$release_commit" -m "grafton-visca 2.2.0"
+git push origin v2.2.0
 ```
 
 Wait next for the CI run triggered by that **tag push** to complete
 successfully. A prior `main` run for the same commit is necessary but not
 sufficient: the tag run must report the exact workflow path,
-`.github/workflows/ci.yml`, `event=push`, `head_branch=v2.1.0`, and
+`.github/workflows/ci.yml`, `event=push`, `head_branch=v2.2.0`, and
 `head_sha=$release_commit`. Do not dispatch publication until that tag run is
 green. The publication workflow independently queries all pages of the Actions
 API and enforces the same exact tag-run identity before it can package either
