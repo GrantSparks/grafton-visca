@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Python `AsyncCamera` and `AsyncSerialBus` run on the application’s asyncio
   loop. Cancelling an ordinary observation leaves its native receipt available
   for another wait or a protocol cancellation request (#1167).
+- Bounded Python pan/tilt, zoom and focus drives use the Rust owner's
+  monotonic deadline and matching STOP. Abandoned reports and deferred
+  cleanup errors remain available through session close (#1168).
 - Blocking and async cameras now accept typed, bounded movements through
   `Camera::drive_for`. The session owner schedules the matching STOP or
   release, including on caller loss and orderly shutdown. Inspect separate

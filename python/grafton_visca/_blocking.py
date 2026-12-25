@@ -8,6 +8,18 @@ from typing import Generic, Self, TypeVar
 
 from . import _native
 from ._connection import Target, _closed, _Connection, _note_close_error, _target
+from ._drive import (
+    DriveReport,
+    FocusDirection,
+    PanTiltDirection,
+    ZoomDirection,
+    _focus_args,
+    _pan_tilt_args,
+    _report,
+    _Reports,
+    _seconds,
+    _zoom_args,
+)
 from ._errors import _call
 from ._motion import CancellationOutcome, HaltReport, Settlement, _halt, _settlement
 from ._profiles import Mount, Profile
@@ -26,6 +38,7 @@ class _Owner:
             plan.capacity,
         )
         self._close_lock = Lock()
+        self.reports = _Reports(self.native)
         self.closed = False
         self.close_error: BaseException | None = None
 
@@ -40,8 +53,13 @@ class _Owner:
             if self.closed:
                 return
             self.closed = True
+            failure = None
             try:
                 _call(self.native.close)
+            except BaseException as exc:
+                failure = exc
+            try:
+                self.reports.check_close(failure)
             except BaseException as exc:
                 self.close_error = exc
                 raise
@@ -50,6 +68,10 @@ class _Owner:
 class _Session:
     def __init__(self, owner: _Owner) -> None:
         self._owner = owner
+
+    def take_drive_reports(self) -> tuple[DriveReport, ...]:
+        """Drain completed abandoned reports for the whole session, even after close."""
+        return self._owner.reports.take()
 
     @property
     def closed(self) -> bool:
@@ -198,6 +220,18 @@ class PanTilt(_View):
             ),
         )
 
+    def drive_for(
+        self,
+        direction: PanTiltDirection,
+        *,
+        duration: float,
+        pan_speed: int,
+        tilt_speed: int,
+    ) -> DriveReport:
+        """Drive for a bounded time in seconds at exact speed codes."""
+        args = _pan_tilt_args(direction, pan_speed, tilt_speed, duration)
+        return _report(_call(self._live.pan_tilt_drive, *args))
+
     def stop(self) -> AppliedOperation:
         """Submit a pan/tilt STOP on the urgent path."""
         return AppliedOperation(self._owner, _call(self._live.pan_tilt_stop))
@@ -213,6 +247,18 @@ class Zoom(_View):
     def set_position(self, zoom_code: int) -> TargetedOperation:
         """Submit an exact lens register code within the profile limits."""
         return TargetedOperation(self._owner, _call(self._live.set_zoom, zoom_code))
+
+    def drive_for(
+        self,
+        direction: ZoomDirection,
+        *,
+        duration: float,
+        speed: int | None = None,
+        high_resolution: bool = False,
+    ) -> DriveReport:
+        """Zoom for a bounded time in seconds. Omit speed for standard zoom."""
+        args = _zoom_args(direction, speed, high_resolution, duration)
+        return _report(_call(self._live.zoom_drive, *args))
 
     def stop(self, *, high_resolution: bool = False) -> AppliedOperation:
         """Submit standard or high-resolution zoom STOP."""
@@ -235,6 +281,17 @@ class Focus(_View):
     def infinity(self) -> TargetedOperation:
         """Request infinity focus where supported."""
         return TargetedOperation(self._owner, _call(self._live.infinity))
+
+    def drive_for(
+        self, direction: FocusDirection, *, duration: float, speed: int | None = None
+    ) -> DriveReport:
+        """Drive manual focus for a bounded duration in seconds."""
+        args = _focus_args(direction, speed, duration)
+        return _report(_call(self._live.focus_drive, *args))
+
+    def push_auto_focus_for(self, *, duration: float) -> DriveReport:
+        """Hold Push Auto Focus for a bounded duration in seconds, then release."""
+        return _report(_call(self._live.push_auto_focus, _seconds(duration)))
 
     def stop(self) -> AppliedOperation:
         """Submit a manual focus STOP."""

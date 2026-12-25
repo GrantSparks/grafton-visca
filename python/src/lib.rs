@@ -3,6 +3,7 @@
 mod asynchronous;
 mod blocking;
 mod connection;
+mod drive;
 mod error;
 mod methods;
 mod motion;
@@ -25,6 +26,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     asynchronous::configure_runtime();
     module.add_function(wrap_pyfunction!(asynchronous::connect_async, module)?)?;
     module.add_class::<asynchronous::AsyncSession>()?;
+    module.add_class::<asynchronous::Withdrawal>()?;
     module.add_class::<asynchronous::AsyncCamera>()?;
     module.add_class::<asynchronous::AsyncApplied>()?;
     module.add_class::<asynchronous::AsyncTargetedReceipt>()?;

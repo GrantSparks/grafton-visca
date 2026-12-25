@@ -107,6 +107,28 @@ macro_rules! camera_methods {
                 })
             }
 
+            fn pan_tilt_drive<'py>(
+                &self, py: Python<'py>, direction: &str, pan_speed: i64, tilt_speed: i64, seconds: f64,
+            ) -> PyResult<Bound<'py, PyAny>> {
+                $crate::drive::pan_tilt(self, py, direction, pan_speed, tilt_speed, seconds)
+            }
+
+            fn zoom_drive<'py>(
+                &self, py: Python<'py>, tele: bool, speed: Option<i64>, high_resolution: bool, seconds: f64,
+            ) -> PyResult<Bound<'py, PyAny>> {
+                $crate::drive::zoom(self, py, tele, speed, high_resolution, seconds)
+            }
+
+            fn focus_drive<'py>(
+                &self, py: Python<'py>, near: bool, speed: Option<i64>, seconds: f64,
+            ) -> PyResult<Bound<'py, PyAny>> {
+                $crate::drive::focus(self, py, near, speed, seconds)
+            }
+
+            fn push_auto_focus<'py>(&self, py: Python<'py>, seconds: f64) -> PyResult<Bound<'py, PyAny>> {
+                $crate::drive::push_auto_focus(self, py, seconds)
+            }
+
             fn stop_all<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
                 self.run(py, |camera| $($task)* {
                     let report = camera.motion().stop_all() $($wait)* ?;

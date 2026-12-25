@@ -27,6 +27,15 @@ from ._blocking import (
     Zoom,
 )
 from ._connection import Target
+from ._drive import (
+    DriveApplication,
+    DriveError,
+    DriveReport,
+    DriveStopReason,
+    FocusDirection,
+    PanTiltDirection,
+    ZoomDirection,
+)
 from ._errors import (
     CancellationNotSupported,
     Certainty,
@@ -90,10 +99,15 @@ __all__ = [
     "CancellationOutcome",
     "Certainty",
     "ConcurrentWaitError",
+    "DriveApplication",
+    "DriveError",
+    "DriveReport",
+    "DriveStopReason",
     "ErrorKind",
     "Failure",
     "FailureStage",
     "Focus",
+    "FocusDirection",
     "FocusLimits",
     "FocusNearEnd",
     "FocusPosition",
@@ -109,6 +123,7 @@ __all__ = [
     "ObservedStable",
     "OperationCancelled",
     "PanTilt",
+    "PanTiltDirection",
     "PanTiltLimits",
     "PanTiltPosition",
     "Power",
@@ -132,6 +147,7 @@ __all__ = [
     "Transports",
     "ViscaError",
     "Zoom",
+    "ZoomDirection",
     "ZoomLimits",
     "ZoomPosition",
 ]

@@ -5,6 +5,7 @@ use grafton_visca::{
     operation::{AppliedOnly, Kind, Targeted},
     profiles::AnyProfile,
     r#async as asynchronous,
+    request::DriveCommand,
     runtime::TokioRuntime,
     types::IndividualCameraId,
     Result,
@@ -60,6 +61,14 @@ pub fn connect_async(
 
 #[pymethods]
 impl AsyncSession {
+    fn take_drive_reports(&self) -> Vec<String> {
+        self.0
+            .take_drive_reports()
+            .iter()
+            .map(crate::drive::report)
+            .collect()
+    }
+
     fn camera(&self, address: u8) -> PyResult<AsyncCamera> {
         let address = IndividualCameraId::new(address).map_err(native)?;
         self.0
@@ -125,3 +134,43 @@ crate::methods::receipt!(AsyncTargetedReceipt, Targeted, asynchronous, |op| Arc:
 
 crate::methods::camera_methods!(AsyncCamera, AsyncApplied, AsyncTargetedReceipt, [async move], [.await]);
 crate::methods::receipts!(AsyncApplied, AsyncTargetedReceipt, [async move], [.await]);
+
+/// Wake the Rust waiter directly on task cancellation. The shielded Python
+/// future acknowledges withdrawal or returns a report if delivery won the race.
+#[pyclass(module = "grafton_visca._native")]
+pub struct Withdrawal(Option<tokio::sync::oneshot::Sender<()>>);
+
+#[pymethods]
+impl Withdrawal {
+    fn abandon(&mut self) {
+        if let Some(sender) = self.0.take() {
+            let _ = sender.send(());
+        }
+    }
+}
+
+impl crate::drive::Driver for AsyncCamera {
+    fn drive<'py, D: DriveCommand<AnyProfile> + Send + Sync + 'static>(
+        &self,
+        py: Python<'py>,
+        command: D,
+        duration: std::time::Duration,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let (abandon, abandoned) = tokio::sync::oneshot::channel();
+        let camera = self.0.clone();
+        let pending = future_into_py(py, async move {
+            // Dropping drive_for withdraws a pending admission or transfers
+            // any outstanding report and expedited STOP to the session.
+            tokio::select! {
+                biased;
+                _ = abandoned => Ok(None),
+                report = camera.drive_for(&command, duration) => {
+                    report.map(|r| Some(crate::drive::report(&r))).map_err(native)
+                }
+            }
+        })?;
+        Ok((Withdrawal(Some(abandon)), pending)
+            .into_pyobject(py)?
+            .into_any())
+    }
+}

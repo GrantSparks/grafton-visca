@@ -2,6 +2,7 @@ use grafton_visca::{
     blocking,
     operation::{AppliedOnly, Kind, Targeted},
     profiles::AnyProfile,
+    request::DriveCommand,
     types::IndividualCameraId,
     Result,
 };
@@ -33,6 +34,14 @@ impl Session {
             blocking::Session::connect(&config).map(Self)
         })
         .map_err(native)
+    }
+
+    fn take_drive_reports(&self) -> Vec<String> {
+        self.0
+            .take_drive_reports()
+            .iter()
+            .map(crate::drive::report)
+            .collect()
     }
 
     fn camera(&self, address: u8) -> PyResult<Camera> {
@@ -89,3 +98,18 @@ crate::methods::receipt!(TargetedReceipt, Targeted, blocking, Mutex::new);
 
 crate::methods::camera_methods!(Camera, Applied, TargetedReceipt, [], []);
 crate::methods::receipts!(Applied, TargetedReceipt, [], []);
+
+impl crate::drive::Driver for Camera {
+    fn drive<'py, D: DriveCommand<AnyProfile> + Send + Sync + 'static>(
+        &self,
+        py: Python<'py>,
+        command: D,
+        duration: std::time::Duration,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.run(py, move |camera| {
+            camera
+                .drive_for(&command, duration)
+                .map(|r| crate::drive::report(&r))
+        })
+    }
+}

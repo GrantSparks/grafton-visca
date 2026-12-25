@@ -165,3 +165,74 @@ waiter. The same receipt can wait again or request protocol cancellation
 with `await move.cancel()`. A second simultaneous waiter fails immediately.
 An issued protocol cancellation can still take effect after its observer
 is cancelled. Other inquiries and urgent stops can proceed independently.
+
+## Bounded continuous movement
+
+The [blocking and asyncio examples](examples/drive.py) use a 250 ms zoom.
+
+```python
+from grafton_visca import ZoomDirection
+
+report = await camera.zoom.drive_for(ZoomDirection.IN, duration=0.25, speed=3)
+report.raise_for_failure()
+```
+
+For a blocking camera omit `await`. The only continuous controls exposed
+by the Python API are bounded. Keep the full motion area clear before use.
+
+| Control | Arguments |
+| --- | --- |
+| `pan_tilt.drive_for` | A `PanTiltDirection`, `pan_speed` and `tilt_speed` codes |
+| `zoom.drive_for` | `ZoomDirection.IN` or `.OUT`, optional `speed` code. High-resolution zoom requires `high_resolution=True` and an exact speed, including zero for the slowest speed. |
+| `focus.drive_for` | `FocusDirection.NEAR` or `.FAR` with optional `speed` code |
+| `focus.push_auto_focus_for` | Hold the button for the requested time and send the matching release where supported. |
+
+Every call requires a keyword `duration` in **seconds**, from 0.001 to 10
+inclusive. The binding checks the original finite value and rounds to the
+nearest millisecond, with half milliseconds rounded up. The profile must
+support the movement and its exact STOP or release. The Rust owner counts
+queueing against the duration and schedules STOP on its monotonic clock.
+Pacing and transport delays can extend the time to physical application.
+
+`DriveReport` includes the session-local `id`, camera `target`, `axes`,
+`duration_seconds` after rounding, `application`, any drive `failure`,
+`stop_reason`, `replacement_unconfirmed` and the separate `halt` report.
+Check both sides. A drive can be unconfirmed while its STOP applied, or
+the camera can confirm the drive and fail to answer STOP.
+`raise_for_failure()` requires confirmed drive and STOP application with
+no uncertain replacement. Catch `DriveError` to inspect its `report`.
+
+- An expired, abandoned or shutting-down drive gets its matching STOP
+  when it could have affected the camera. Uncertain drive failure can
+  trigger cleanup early. A never-started drive has no STOP.
+- A confirmed replacement can supersede the drive. In that case `halt`
+  is absent and the replacement may still be moving. An ACK alone keeps
+  the previous STOP due. If `replacement_unconfirmed` is true, a later
+  movement may have taken effect. Check the camera independently.
+- Await a drive directly. Cancelling it requests withdrawal before admission
+  or expedited STOP afterwards. The caller still receives
+  `asyncio.CancelledError`. The session retains the result even when
+  cancellation raced a completed reply. `camera.take_drive_reports()`
+  drains completed abandoned reports for **all** addresses. Call it after
+  `await camera.aclose()` to include outstanding cleanup. Drain regularly
+  during a long session to release the owner's bounded report slots.
+- Context exit waits for outstanding STOPs. An undrained failed STOP
+  raises `DriveError` on close. Multiple failures form an exception group.
+  If the context body already failed, its exception stays primary with
+  a note, and `camera.close_error` and the reports remain readable.
+
+Use `motion.stop_all()` for urgent intervention and inspect every axis.
+When a special release is required, inspect that exact outcome as well.
+A confirmed STOP is protocol evidence only. A dead process, runtime
+stall, lost connection or loss of power can prevent delivery. On raw
+TCP and serial, correlation assumes a first answer to every request in
+wire order. Missing or reordered first answers can defeat attribution.
+Check the camera independently if any outcome is uncertain.
+
+The tests use scripted peers and the Rust camera simulator. Register
+readback demonstrates protocol state only. The simulator cannot establish
+real lens travel, physical timing or safety. On loopback the short test
+requires the matching STOP between 100 and 550 ms after the first write
+for a 250 ms drive, while Python is busy or stalled for 700 ms. A separate
+Rust process timestamps both frames. This is a regression bound for the
+fixture, not a hardware timing guarantee.

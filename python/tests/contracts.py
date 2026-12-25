@@ -9,12 +9,15 @@ from grafton_visca import (
     AsyncTargetedOperation,
     Camera,
     CancellationOutcome,
+    DriveReport,
+    FocusDirection,
     HaltReport,
     PanTiltPosition,
     PowerStatus,
     Profile,
     Settlement,
     TargetedOperation,
+    ZoomDirection,
     ZoomPosition,
 )
 
@@ -33,6 +36,12 @@ def camera_api(camera: Camera) -> None:
     assert_type(camera.motion.stop_all(), HaltReport)
     camera.zoom.set_position("4096")  # type: ignore[arg-type]
     camera.zoom.tele()  # type: ignore[attr-defined]
+    assert_type(
+        camera.zoom.drive_for(ZoomDirection.IN, duration=0.25, speed=3), DriveReport
+    )
+    camera.zoom.drive_for(FocusDirection.FAR, duration=1)  # type: ignore[arg-type]
+    camera.zoom.drive_for(ZoomDirection.IN)  # type: ignore[call-arg]
+    assert_type(camera.take_drive_reports(), tuple[DriveReport, ...])
 
 
 async def async_api(host: str, profile: Profile) -> None:
@@ -51,5 +60,11 @@ async def async_api(host: str, profile: Profile) -> None:
         assert_type(await camera.motion.stop_all(), HaltReport)
         await camera.zoom.set_position("4096")  # type: ignore[arg-type]
         await camera.zoom.tele()  # type: ignore[attr-defined]
+        assert_type(
+            await camera.zoom.drive_for(ZoomDirection.IN, duration=0.25, speed=3),
+            DriveReport,
+        )
+        await camera.focus.drive_for(ZoomDirection.IN, duration=1)  # type: ignore[arg-type]
+        assert_type(camera.take_drive_reports(), tuple[DriveReport, ...])
     direct = assert_type(await AsyncCamera.tcp(host, profile=profile), AsyncCamera)
     await direct.aclose()

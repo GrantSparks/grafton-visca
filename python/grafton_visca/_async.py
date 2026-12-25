@@ -8,6 +8,18 @@ from typing import Any, Generic, ParamSpec, Self, TypeVar
 
 from . import _native
 from ._connection import Target, _closed, _Connection, _note_close_error, _target
+from ._drive import (
+    DriveReport,
+    FocusDirection,
+    PanTiltDirection,
+    ZoomDirection,
+    _focus_args,
+    _pan_tilt_args,
+    _report,
+    _Reports,
+    _seconds,
+    _zoom_args,
+)
 from ._errors import _call, _translate
 from ._motion import CancellationOutcome, HaltReport, Settlement, _halt, _settlement
 from ._profiles import Mount, Profile
@@ -30,12 +42,37 @@ class LoopMismatch(RuntimeError):
     """A live connection belongs to the event loop that opened it."""
 
 
+class _Handoff:
+    """Preserve cancellation while finishing a drive handoff or shutdown."""
+
+    def __init__(self) -> None:
+        self.cancelled: asyncio.CancelledError | None = None
+
+    async def wait(
+        self, pending: asyncio.Future[_T], abandon: Callable[[], None] | None = None
+    ) -> _T:
+        while True:
+            try:
+                return await asyncio.shield(pending)
+            except asyncio.CancelledError as exc:
+                if pending.cancelled():
+                    raise
+                if self.cancelled is None:
+                    self.cancelled = exc
+                    if abandon is not None:
+                        abandon()
+            except _native.NativeError as exc:
+                raise _translate(exc) from None
+
+
 class _Owner:
     def __init__(self, plan: _Connection, native: _native.AsyncSession) -> None:
         self.plan = plan
         self.native = native
         self._loop = asyncio.get_running_loop()
         self._close_lock = asyncio.Lock()
+        self._drives: set[asyncio.Future[None]] = set()
+        self.reports = _Reports(self.native)
         self.closed = False
         self.close_error: BaseException | None = None
 
@@ -48,37 +85,68 @@ class _Owner:
         if self.closed:
             raise _closed()
 
+    async def drive(
+        self, submission: tuple[_native.Withdrawal, asyncio.Future[str | None]]
+    ) -> DriveReport:
+        withdrawal, pending = submission
+        handoff = _Handoff()
+        delivered = self._loop.create_future()
+        self._drives.add(delivered)
+        try:
+            try:
+                raw = await handoff.wait(pending, withdrawal.abandon)
+            except BaseException as failure:
+                if handoff.cancelled is None:
+                    raise
+                handoff.cancelled.add_note(f"Drive submission also failed ({failure})")
+                raise handoff.cancelled from failure
+            if handoff.cancelled is not None:
+                # The normal case returns None and Rust retains the report. If
+                # the native waiter finished first, reclaim its undelivered result.
+                if raw is not None:
+                    self.reports.retain(_report(raw))
+                raise handoff.cancelled
+            if raw is None:
+                raise RuntimeError("Drive withdrawn without a cancellation request")
+            return _report(raw)
+        finally:
+            delivered.set_result(None)
+            self._drives.remove(delivered)
+
     async def close(self) -> None:
         self._check_loop()
         async with self._close_lock:
             if self.closed:
                 return
             self.closed = True
-            # Keep shutdown independent of the closing task. Observe the native
-            # release barrier even when asyncio cancels that task mid-close.
-            cancelled = None
+            handoff = _Handoff()
+            failure = None
             try:
-                pending = _call(self.native.close)
-                while not pending.done():
-                    try:
-                        await asyncio.shield(pending)
-                    except asyncio.CancelledError as exc:
-                        cancelled = exc
-                    except _native.NativeError as exc:
-                        raise _translate(exc) from None
-                _call(pending.result)
+                await handoff.wait(_call(self.native.close))
+            except BaseException as exc:
+                failure = exc
+            # Rust has released the transport. Let concurrent Python waiters
+            # finish transferring any unclaimed results before checking them.
+            if self._drives:
+                await handoff.wait(asyncio.gather(*self._drives))
+            try:
+                self.reports.check_close(failure)
             except BaseException as close:
                 self.close_error = close
-                if cancelled is None:
+                if handoff.cancelled is None:
                     raise
-                _note_close_error(cancelled, close)
-            if cancelled is not None:
-                raise cancelled
+                _note_close_error(handoff.cancelled, close)
+            if handoff.cancelled is not None:
+                raise handoff.cancelled
 
 
 class _Session:
     def __init__(self, owner: _Owner) -> None:
         self._owner = owner
+
+    def take_drive_reports(self) -> tuple[DriveReport, ...]:
+        """Drain completed abandoned reports for the whole session, even after close."""
+        return self._owner.reports.take()
 
     @property
     def closed(self) -> bool:
@@ -292,6 +360,18 @@ class AsyncPanTilt(_View):
             ),
         )
 
+    async def drive_for(
+        self,
+        direction: PanTiltDirection,
+        *,
+        duration: float,
+        pan_speed: int,
+        tilt_speed: int,
+    ) -> DriveReport:
+        """Drive for a bounded time in seconds at exact speed codes."""
+        args = _pan_tilt_args(direction, pan_speed, tilt_speed, duration)
+        return await self._owner.drive(_call(self._live.pan_tilt_drive, *args))
+
     async def stop(self) -> AsyncAppliedOperation:
         """Submit a pan/tilt STOP on the urgent path."""
         return AsyncAppliedOperation(
@@ -311,6 +391,18 @@ class AsyncZoom(_View):
         return AsyncTargetedOperation(
             self._owner, await _acall(self._live.set_zoom, zoom_code)
         )
+
+    async def drive_for(
+        self,
+        direction: ZoomDirection,
+        *,
+        duration: float,
+        speed: int | None = None,
+        high_resolution: bool = False,
+    ) -> DriveReport:
+        """Zoom for a bounded time in seconds. Omit speed for standard zoom."""
+        args = _zoom_args(direction, speed, high_resolution, duration)
+        return await self._owner.drive(_call(self._live.zoom_drive, *args))
 
     async def stop(self, *, high_resolution: bool = False) -> AsyncAppliedOperation:
         """Submit standard or high-resolution zoom STOP."""
@@ -335,6 +427,19 @@ class AsyncFocus(_View):
     async def infinity(self) -> AsyncTargetedOperation:
         """Request infinity focus where supported."""
         return AsyncTargetedOperation(self._owner, await _acall(self._live.infinity))
+
+    async def drive_for(
+        self, direction: FocusDirection, *, duration: float, speed: int | None = None
+    ) -> DriveReport:
+        """Drive manual focus for a bounded duration in seconds."""
+        args = _focus_args(direction, speed, duration)
+        return await self._owner.drive(_call(self._live.focus_drive, *args))
+
+    async def push_auto_focus_for(self, *, duration: float) -> DriveReport:
+        """Hold Push Auto Focus for a bounded duration in seconds, then release."""
+        return await self._owner.drive(
+            _call(self._live.push_auto_focus, _seconds(duration))
+        )
 
     async def stop(self) -> AsyncAppliedOperation:
         """Submit a manual focus STOP."""
