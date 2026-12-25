@@ -475,12 +475,13 @@ struct PermitPoolInner {
     reserves: PerTarget<u8>,
 }
 
-/// Free admission slots: the ordinary budget, and each target's control
-/// reserve (D26, #778).
+/// Free admission slots. A drive claims its own cleanup slot before its
+/// movement enters the ordinary queue. Explicit STOPs cannot borrow it.
 #[derive(Debug)]
 struct PermitCounts {
     ordinary: usize,
     reserve: PerTarget<u8>,
+    cleanup: PerTarget<usize>,
 }
 
 /// Which admission budget a permit holds (D26, #778).
@@ -488,6 +489,7 @@ struct PermitCounts {
 enum AdmissionSlot {
     Ordinary,
     ControlReserve,
+    DriveCleanup,
 }
 
 /// The admission limit covering boundary work and authoritative engine
@@ -495,7 +497,7 @@ enum AdmissionSlot {
 /// released only when admission is rejected or a request reaches terminal.
 ///
 /// Ordinary requests share `capacity` slots. Each registered target also has
-/// a control reserve, one slot per typed STOP its profile supports, that only
+/// a control reserve, one slot per independent cleanup path, that only
 /// an urgent request may take; such a request takes its target's reserve
 /// first and an ordinary slot only when that reserve is held (D26, #778).
 #[derive(Debug, Clone)]
@@ -507,6 +509,9 @@ impl AdmissionPermitPool {
             available: Mutex::new(PermitCounts {
                 ordinary: capacity,
                 reserve: reserves,
+                cleanup: PerTarget::from_fn(|target| {
+                    capacity.saturating_add(usize::from(reserves[target]))
+                }),
             }),
             capacity,
             reserves,
@@ -519,16 +524,34 @@ impl AdmissionPermitPool {
         self.0.capacity
     }
 
-    /// The most requests that can be pending or active at once: the ordinary
-    /// capacity plus every target's control reserve.
+    /// Boundary and report capacity. Owner-originated cleanups never
+    /// cross the admission channel or reserve a second report.
     #[cfg(any(feature = "async", feature = "blocking"))]
-    pub(crate) fn total_capacity(&self) -> usize {
+    pub(crate) fn boundary_capacity(&self) -> usize {
         self.0
             .reserves
             .iter()
             .fold(self.0.capacity, |total, (_, reserve)| {
                 total.saturating_add(usize::from(*reserve))
             })
+    }
+
+    /// Allow one live drive per independent path plus ordinary replacements
+    /// that have not resolved yet. The permit follows the STOP through its
+    /// terminal event, even if the report observation has already timed out.
+    pub(super) fn reserve_cleanup(&self, target: TargetSlot) -> Result<AdmissionPermit, Error> {
+        let mut available = self.0.available.lock().unwrap_or_else(|p| p.into_inner());
+        let free = &mut available.cleanup[target];
+        if *free == 0 {
+            let capacity = self.0.capacity + usize::from(self.0.reserves[target]);
+            return Err(Error::runtime_queue_full(capacity));
+        }
+        *free -= 1;
+        Ok(AdmissionPermit {
+            pool: Arc::clone(&self.0),
+            slot: AdmissionSlot::DriveCleanup,
+            target,
+        })
     }
 
     /// Takes one admission slot for a fully prepared request.
@@ -628,6 +651,9 @@ impl Drop for AdmissionPermit {
                 let free = &mut available.reserve[self.target];
                 debug_assert!(*free < reserve);
                 *free = free.saturating_add(1).min(reserve);
+            }
+            AdmissionSlot::DriveCleanup => {
+                available.cleanup[self.target] += 1;
             }
         }
     }
@@ -2180,11 +2206,11 @@ impl OwnerState {
         if let Some((target, axes, token, is_stop)) = written_motion {
             self.motion.possibly_written(target, axes, token);
             if let Transmission::Request { wire, .. } = &staged.kind {
-                // An explicit button-up can also resolve an unbounded press,
-                // or recover after a failed timed release.
+                // Both focus actions can also resolve ordinary drives,
+                // or recover after a failed timed cleanup.
                 if !self.drives.is_empty()
                     || !self.stopping.is_empty()
-                    || (is_stop && wire.is_push_af_release())
+                    || (is_stop && axes == crate::AffectedAxes::FOCUS)
                 {
                     self.engine.motion_writes.record(
                         staged.request,

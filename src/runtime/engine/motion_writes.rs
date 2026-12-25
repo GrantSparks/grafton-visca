@@ -29,15 +29,15 @@ impl MotionWrite {
         &self,
         target: TargetSlot,
         axis: AffectedAxes,
-        expected: Option<&Arc<EncodedMessage>>,
+        stop: &EncodedMessage,
     ) -> bool {
         self.target == target
             && self.axes.contains(axis)
-            && expected.is_some_and(|stop| match &self.action {
+            && match &self.action {
                 Action::Move => !stop.is_push_af_release(),
                 Action::Press => false,
                 Action::Stop(sent) => stop.as_bytes() == sent.as_bytes(),
-            })
+            }
     }
 }
 

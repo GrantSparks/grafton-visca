@@ -29,6 +29,33 @@ impl StopCommand {
     }
 }
 
+#[cfg(any(feature = "blocking", feature = "async"))]
+impl StopCommand {
+    pub(crate) const fn cleanup(self) -> crate::operation::DriveCleanup {
+        use crate::operation::DriveCleanup;
+        match self {
+            Self::PanTiltStop => DriveCleanup::PanTiltStop,
+            Self::ZoomStop => DriveCleanup::ZoomStop,
+            Self::Fr7ZoomHighResolutionStop => DriveCleanup::ZoomHighResolutionStop,
+            Self::FocusStop => DriveCleanup::FocusStop,
+            Self::PushAfRelease => DriveCleanup::PushAutoFocusRelease,
+        }
+    }
+}
+
+#[cfg(any(feature = "blocking", feature = "async"))]
+impl crate::operation::DriveCleanup {
+    /// Corresponds to `StopPaths::rows` and `HaltReport::from_stops`.
+    pub(crate) const fn slot(self) -> usize {
+        match self {
+            Self::PanTiltStop => 0,
+            Self::ZoomStop | Self::ZoomHighResolutionStop => 1,
+            Self::FocusStop => 2,
+            Self::PushAutoFocusRelease => 3,
+        }
+    }
+}
+
 /// A primary STOP and, where supported, an alternate encoding for the
 /// same physical axis. Both use a single control-reserve slot.
 #[cfg(any(feature = "blocking", feature = "async"))]
@@ -38,13 +65,15 @@ pub(crate) struct StopPath {
     pub(crate) alternate: Option<StopCommand>,
 }
 
-/// Validated STOP encodings in the same order as HaltReport.
+/// Independently admissible cleanups. Zoom has two mutually exclusive
+/// encodings. The focus motor and a held button can both need attention.
 #[derive(Debug, Clone, Copy, Default)]
 #[cfg(any(feature = "blocking", feature = "async"))]
 pub(crate) struct StopPaths {
     pub(crate) pan_tilt: Option<StopPath>,
     pub(crate) zoom: Option<StopPath>,
     pub(crate) focus: Option<StopPath>,
+    pub(crate) release: Option<StopPath>,
 }
 
 #[cfg(any(feature = "blocking", feature = "async"))]
@@ -65,18 +94,20 @@ impl StopPaths {
         Self {
             pan_tilt: path(PanTiltStop, None),
             zoom: path(ZoomStop, Some(Fr7ZoomHighResolutionStop)),
-            focus: path(FocusStop, Some(PushAfRelease)),
+            focus: path(FocusStop, None),
+            release: path(PushAfRelease, None),
         }
     }
 
-    pub(crate) const fn rows(self) -> [Option<StopPath>; 3] {
-        [self.pan_tilt, self.zoom, self.focus]
+    pub(crate) const fn rows(self) -> [Option<StopPath>; 4] {
+        [self.pan_tilt, self.zoom, self.focus, self.release]
     }
 
     pub(crate) fn count(self) -> u8 {
-        u8::from(self.pan_tilt.is_some())
-            + u8::from(self.zoom.is_some())
-            + u8::from(self.focus.is_some())
+        self.rows()
+            .into_iter()
+            .map(|path| u8::from(path.is_some()))
+            .sum()
     }
 }
 

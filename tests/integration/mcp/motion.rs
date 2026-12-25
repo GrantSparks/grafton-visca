@@ -399,8 +399,19 @@ async fn polled_settlement_and_motion_are_stability_evidence_only() {
 }
 
 async fn fr7_server() -> (FakeCamera, Session, ViscaServer, Client) {
-    let fake = FakeCamera::visca(|_, answer| {
-        answer.reply([0x90, 0x41, 0xff]).reply([0x90, 0x51, 0xff]);
+    fr7_with_rejection(None).await
+}
+
+async fn fr7_with_rejection(
+    mut reject: Option<&'static [u8]>,
+) -> (FakeCamera, Session, ViscaServer, Client) {
+    let fake = FakeCamera::visca(move |frame, answer| {
+        if reject == Some(frame) {
+            reject = None;
+            answer.reply([0x90, 0x60, 0x41, 0xff]);
+        } else {
+            answer.reply([0x90, 0x41, 0xff]).reply([0x90, 0x51, 0xff]);
+        }
     });
     let config = SessionConfig::new(ProfileId::SonyFr7.spec().unwrap());
     let session = Session::open(
@@ -420,6 +431,76 @@ async fn fr7_server() -> (FakeCamera, Session, ViscaServer, Client) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn halt_covers_both_host_focus_actions_and_preserves_independent_errors() {
+    const PRESS: &[u8] = &[0x81, 1, 0x7e, 4, 0x58, 1, 0xff];
+    const RELEASE: &[u8] = &[0x81, 1, 0x7e, 4, 0x58, 0, 0xff];
+    const NEAR: &[u8] = &[0x81, 1, 4, 8, 3, 0xff];
+    for failed in [None, Some(FOCUS_STOP), Some(RELEASE)] {
+        let (fake, session, server, client) = fr7_with_rejection(failed).await;
+        let host = session.camera::<AnyProfile>(CAMERA).unwrap();
+        host.focus()
+            .push_auto_focus_press()
+            .await
+            .unwrap()
+            .applied()
+            .await
+            .unwrap();
+        host.focus().near().await.unwrap().applied().await.unwrap();
+        let halt = if failed.is_some() {
+            error(&client, "visca_stop_all", json!({})).await
+        } else {
+            call(&client, "visca_stop_all", json!({})).await
+        };
+        assert_eq!(
+            fake.take_payloads(),
+            [PRESS, NEAR, PT_STOP, ZOOM_STOP, FOCUS_STOP, RELEASE]
+        );
+        assert_eq!(halt["rest"], "unverified");
+        assert_eq!(
+            halt["status"],
+            if failed.is_some() {
+                "partial_failure"
+            } else {
+                "completed"
+            }
+        );
+        let report = &halt["halt_report"];
+        assert_eq!(
+            report["focus"]["status"],
+            if failed.is_some() { "error" } else { "applied" }
+        );
+        for (key, wire) in [
+            ("focus_stop", FOCUS_STOP),
+            ("push_auto_focus_release", RELEASE),
+        ] {
+            assert_eq!(
+                report[key]["status"],
+                if failed == Some(wire) {
+                    "error"
+                } else {
+                    "applied"
+                }
+            );
+        }
+        if failed == Some(RELEASE) {
+            assert!(host.focus().push_auto_focus_press().await.is_err());
+            let recovered = call(&client, "visca_stop_all", json!({})).await;
+            assert_eq!(
+                recovered["halt_report"]["push_auto_focus_release"]["status"],
+                "applied"
+            );
+            assert_eq!(
+                recovered["halt_report"]["focus_stop"]["status"],
+                "not_requested"
+            );
+            assert_eq!(fake.take_payloads(), [PT_STOP, ZOOM_STOP, RELEASE]);
+        }
+        server.shutdown().await.unwrap();
+        session.close().await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn sony_drives_use_the_matching_high_resolution_stop_and_button_release() {
     let (fake, session, server, client) = fr7_server().await;
     for (tool, axis, action) in [
@@ -432,6 +513,14 @@ async fn sony_drives_use_the_matching_high_resolution_stop_and_button_release() 
     ] {
         let reply = call(&client, tool, action).await;
         assert_eq!(reply["stop_reason"], "expired");
+        assert_eq!(
+            reply["cleanup"],
+            if axis == "zoom" {
+                "zoom_high_resolution_stop"
+            } else {
+                "push_auto_focus_release"
+            }
+        );
         assert_eq!(reply["halt_report"][axis]["status"], "applied");
     }
     assert_eq!(

@@ -554,7 +554,7 @@ pub(crate) struct TargetPolicy {
     pub(crate) cancellation: CancellationPolicy,
     pub(crate) pan_tilt_drive_cancellation_ms: Option<std::num::NonZeroU16>,
     /// Admission slots reserved for this target's urgent typed STOPs, one
-    /// per STOP path its profile supports (D26, #778).
+    /// per independent cleanup path its profile supports (D26, #778).
     pub(crate) control_reserve: u8,
 }
 
@@ -1260,6 +1260,12 @@ pub(crate) struct AppliedStateEffect {
 /// Returns the stream ledger's fixed memory bound, or refuses arithmetic overflow.
 pub(crate) const fn checked_stream_ledger_bound(admissible: usize) -> Option<usize> {
     super::stream_ledger::checked_max_entries_per_target(admissible)
+}
+
+/// Every ordinary or control slot can coexist with a separately protected
+/// drive cleanup. Only the owner can submit the latter.
+pub(crate) fn target_admission_bound(capacity: usize, reserve: u8) -> Option<usize> {
+    capacity.checked_add(usize::from(reserve))?.checked_mul(2)
 }
 
 impl CameraErrorCode {

@@ -129,12 +129,16 @@ macro_rules! session_policy_accessors {
         /// [`Error::RuntimeQueueFull`](crate::Error::RuntimeQueueFull) rather
         /// than waiting for another request to finish.
         ///
-        /// Each registered camera also has a control reserve: one admission
-        /// slot per typed STOP its profile supports (pan/tilt, zoom, focus; at
-        /// most three), which only an urgent typed STOP may use. A STOP
-        /// therefore still gets through when ordinary work fills this
-        /// capacity. At most `capacity` plus the sum of the reserves can be
-        /// pending or active at once (D26, #778).
+        /// Each camera reserves one urgent slot per independent STOP path
+        /// (pan/tilt, zoom, manual focus and Push AF release, up to four).
+        /// Standard and high-resolution zoom share one path. The session's
+        /// ingress and drive report limits each equal `capacity` plus the sum
+        /// of those reserves.
+        ///
+        /// Each target also has `capacity` plus its own reserve in protected
+        /// cleanup slots. A bounded drive takes one before movement. Its
+        /// matching STOP can enter the engine even if callers fill all
+        /// ordinary and urgent slots. Pacing and socket limits still apply.
         ///
         /// The capacity is fixed when the session opens and is independent of
         /// transport buffers and per-camera VISCA socket capacity; changing a
@@ -377,11 +381,12 @@ impl SessionConfig {
                 .as_deref()
                 .map(crate::TargetRegistration::profile)
         }) {
-            let reserve = usize::from(profile.typed_stop_paths());
+            let reserve = profile.typed_stop_paths();
             total_capacity = total_capacity
-                .checked_add(reserve)
+                .checked_add(usize::from(reserve))
                 .ok_or_else(invalid_capacity)?;
-            let admissible = capacity.checked_add(reserve).ok_or_else(invalid_capacity)?;
+            let admissible = crate::runtime::engine::target_admission_bound(capacity, reserve)
+                .ok_or_else(invalid_capacity)?;
             crate::runtime::engine::checked_stream_ledger_bound(admissible)
                 .ok_or_else(invalid_capacity)?;
         }

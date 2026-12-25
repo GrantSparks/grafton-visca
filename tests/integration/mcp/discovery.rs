@@ -136,6 +136,14 @@ async fn profiles_tools_and_examples_are_exact_without_connecting() {
         );
         if t.name == "visca_drive_zoom" {
             assert!(output["properties"].get("halt_report").is_some());
+            let duration = &output["properties"]["duration_ms"];
+            assert_eq!(duration["minimum"], 1);
+            assert_eq!(duration["maximum"], 10_000);
+            assert!(output["properties"]["cleanup"]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|value| value == "zoom_stop"));
             for direction in ["in", "out"] {
                 let mut drive = json!({"camera":"lectern","direction":direction,"duration_ms":100});
                 assert!(validator.is_valid(&drive));

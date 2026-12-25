@@ -55,11 +55,11 @@ pub enum Settlement {
     },
 }
 
-/// The result of one independently dispatched STOP in an owner halt.
+/// Protocol evidence for a STOP, button release or the combined focus result.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum HaltOutcome {
-    /// A bounded drive selected a different axis. No STOP was requested here.
+    /// No action was requested here, for example when no button was held.
     NotRequested,
     /// The profile has no typed STOP for this axis.
     Unsupported,
@@ -79,8 +79,36 @@ pub struct HaltReport {
     pub pan_tilt: HaltOutcome,
     /// Zoom STOP result.
     pub zoom: HaltOutcome,
-    /// Focus STOP result.
+    /// Combined focus result. Either failed command makes this fail.
+    /// Inspect [`Self::focus_stop`] and [`Self::push_auto_focus_release`]
+    /// to distinguish a lens STOP from button release.
     pub focus: HaltOutcome,
+    focus_actions: Option<[HaltOutcome; 2]>,
+}
+
+/// The action planned when a bounded drive was accepted.
+/// Inspect [`DriveReport::halt`] for the actual outcome. A superseded
+/// drive or one that never started still identifies its planned cleanup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(export))]
+#[non_exhaustive]
+pub enum DriveCleanup {
+    /// Stop both pan and tilt.
+    PanTiltStop,
+    /// Stop a standard zoom drive.
+    ZoomStop,
+    /// Stop a high-resolution zoom drive.
+    ZoomHighResolutionStop,
+    /// Stop a manual focus drive.
+    FocusStop,
+    /// Release the Push AF button.
+    PushAutoFocusRelease,
 }
 
 /// Application evidence when a bounded drive finishes. A socket
@@ -139,6 +167,8 @@ pub struct DriveReport {
     pub axes: crate::types::AffectedAxes,
     /// Requested upper bound on drive time, including queueing.
     pub duration: std::time::Duration,
+    /// Matching STOP or release selected before movement, even if never sent.
+    pub cleanup: DriveCleanup,
     /// Protocol evidence for the original movement.
     pub application: DriveApplication,
     /// Reason the obligation ended or the owner initiated its STOP.
@@ -178,14 +208,49 @@ impl Settlement {
     }
 }
 impl HaltReport {
-    /// Constructs a report from the three independent axis outcomes.
+    /// Constructs a report for three axes with no button release requested.
     pub const fn new(pan_tilt: HaltOutcome, zoom: HaltOutcome, focus: HaltOutcome) -> Self {
         Self {
             pan_tilt,
             zoom,
             focus,
+            focus_actions: None,
         }
     }
+
+    #[cfg(any(feature = "async", feature = "blocking"))]
+    pub(crate) fn from_stops([pan_tilt, zoom, manual, release]: [HaltOutcome; 4]) -> Self {
+        use HaltOutcome::*;
+        let focus = match (&manual, &release) {
+            (Failed(error), _) | (_, Failed(error)) => Failed(error.clone()),
+            (Applied, _) | (_, Applied) => Applied,
+            (Unsupported, Unsupported) => Unsupported,
+            _ => NotRequested,
+        };
+        Self {
+            pan_tilt,
+            zoom,
+            focus,
+            focus_actions: Some([manual, release]),
+        }
+    }
+
+    /// Manual focus STOP only. A confirmed button release cannot satisfy it.
+    #[must_use]
+    pub fn focus_stop(&self) -> &HaltOutcome {
+        self.focus_actions
+            .as_ref()
+            .map_or(&self.focus, |actions| &actions[0])
+    }
+
+    /// Push AF release only. A confirmed manual STOP cannot satisfy it.
+    #[must_use]
+    pub fn push_auto_focus_release(&self) -> &HaltOutcome {
+        self.focus_actions
+            .as_ref()
+            .map_or(&HaltOutcome::NotRequested, |actions| &actions[1])
+    }
+
     /// Explicitly collapses the report to its first supported-axis failure.
     /// Unsupported and unrequested axes are skipped. Inspect the fields to retain every outcome.
     pub fn into_result(self) -> Result<(), crate::Error> {

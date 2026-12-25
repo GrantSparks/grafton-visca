@@ -809,8 +809,9 @@ for one socket among themselves, every non-cancellation among the others,
 because a socketless error may answer any of them. Disjoint inquiry data
 therefore still separates command runs.
 
-Let `D = 32`, `A` be the requests that can be admitted at once (ordinary capacity
-plus the target's control reserve), `C = 16`, and `P = 5` pinned dispute entries.
+Let `D = 32`, `A` be the target's admission bound including protected drive
+cleanups (twice the sum of ordinary capacity and the target's control
+reserve), `C = 16`, and `P = 5` pinned dispute entries.
 Choose the last non-inquiry, non-cancellation write that was not an urgent ACK
 command, or the empty origin. Its prefix contained at most `D - 1` debt members
 and `A` live entries. Retiring and coalescing never increases that prefix, so
@@ -1204,22 +1205,31 @@ inquiry failures keep their `InquiryFailed` source chain. Owner observer slots
 use the same lane, and operation application and cancellation read one shared
 terminal verdict. Delivery moves the result into that slot (#903).
 
-The profile's `stop_paths()` derives one fully validated STOP per axis from
-ledger STOP rows. Request preparation shares its row gate and source checks;
-profile construction verifies every granted STOP's source and value checks.
-Both halt preparation and control-reserve sizing consume this same table, so
-an alternative encoding shares its axis's slot and an unsupported axis has no
-halt request. The ledger generates the closed STOP enum: adding a STOP requires
+The profile's `stop_paths()` derives each independent cleanup path from
+ledger STOP rows. Request preparation shares its row gate and source checks.
+Profile construction verifies every granted STOP's source and value checks.
+Both halt preparation and control-reserve sizing consume this table. The
+two zoom encodings share one slot. Manual focus STOP and Push AF release
+have separate slots because both may be due. An unsupported action has no
+halt request. The ledger generates the closed STOP enum. Adding a STOP requires
 an exhaustive halt preparation arm before the crate compiles (#999).
 
 ### Transition table
 
 The owner's permit pool decides capacity before engine admission. Each target
-reserves one permit per supported typed STOP. An urgent STOP takes a target
+reserves one permit per independent STOP path. An explicit STOP takes a target
 reserve permit first, then an ordinary permit if the reserve is held. The pool
 reports `Error::RuntimeQueueFull` to ordinary work when the ordinary budget is
 full and `Error::ControlReserveExhausted` to urgent STOPs when both budgets
 are full (D26, #778).
+
+Bounded drives also acquire a protected cleanup permit on their target
+and reserve one report slot before admission. The target has one such
+permit per ordinary slot plus one per independent path. This covers new
+requests while previous movement remains unconfirmed. The permit follows
+the matching cleanup until terminal, or returns when the drive retires
+without sending it. The owner uses the same halt fence and deadline
+machinery even when every caller slot is occupied.
 
 | Input / state | Transition or result |
 | --- | --- |

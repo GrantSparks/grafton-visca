@@ -426,7 +426,8 @@ or filter, VISCA cancellation applies to the in-flight actuation, and the
 result has a meaningful finite end state.  They are targeted on their own
 axes.  Push-AF press/release starts/stops focus actuation but has no requested
 focus target, so it is applied-only on `Focus`. Release has STOP authority
-and shares the focus reserve with the manual drive STOP.
+and its own reserve slot. Manual focus STOP and button release can both be
+required in one halt. Each confirmed action retires only its own obligation.
 
 `MenuNavigate` is an exception to menu configuration: with the on-screen menu
 closed, its wire command is a continuous physical pan/tilt drive. It is therefore

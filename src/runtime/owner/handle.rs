@@ -225,7 +225,7 @@ macro_rules! owner_handle_methods {
             pub(crate) fn begin_drive(
                 &self,
                 prepared: crate::prepared::PreparedOperation<crate::completion::AppliedOnly>,
-                halt: crate::prepared::PreparedHalt,
+                halt: crate::prepared::PreparedDriveStop,
                 duration: std::time::Duration,
             ) -> Result<(super::drives::DriveClaim<'_>, super::drives::DriveAdmission), crate::Error> {
                 self.off_worker("drive_for")?;
@@ -293,11 +293,7 @@ macro_rules! owner_handle_methods {
                 let (reply, receiver) = flume::bounded(1);
                 let claim = super::boundary::BoundaryClaim::from(validity.clone());
                 let mut boundary = super::boundary::CancellationBoundary::Halt(
-                    super::halt::HaltBoundary {
-                        prepared,
-                        claim,
-                        reply: reply.into(),
-                    },
+                    super::halt::HaltBoundary::caller(prepared, claim, reply),
                 );
                 let answer = loop {
                     match self.core.try_enqueue_cancellation(boundary).inspect_err(record_rejection)? {
@@ -324,24 +320,21 @@ macro_rules! owner_handle_methods {
             }
 
             $($async)* fn observe_halt(&self, receipt: super::halt::HaltReceipt) -> crate::HaltReport {
-                let mut outcomes = [
-                    crate::HaltOutcome::Unsupported,
-                    crate::HaltOutcome::Unsupported,
-                    crate::HaltOutcome::Unsupported,
-                ];
+                use super::halt::HaltSlot;
+                let mut outcomes = std::array::from_fn(|_| crate::HaltOutcome::Unsupported);
                 for (outcome, slot) in outcomes.iter_mut().zip(receipt.slots) {
-                    if let Some(slot) = slot {
-                        let applied = match slot {
-                            Ok(core) => self
-                                .wait_core_until(&core, receipt.deadline)
+                    *outcome = match slot {
+                        HaltSlot::Unsupported => crate::HaltOutcome::Unsupported,
+                        HaltSlot::NotRequested => crate::HaltOutcome::NotRequested,
+                        HaltSlot::Requested(Err(error)) => crate::HaltOutcome::Failed(error),
+                        HaltSlot::Requested(Ok(core)) => super::halt::outcome(
+                            self.wait_core_until(&core, receipt.deadline)
                                 $($await)*
                                 .and_then(super::normalize_command_outcome),
-                            Err(error) => Err(error),
-                        };
-                        *outcome = super::halt::outcome(applied);
-                    }
+                        ),
+                    };
                 }
-                super::halt::report(outcomes)
+                crate::HaltReport::from_stops(outcomes)
             }
 
             /// Deliver one cancellation request to the owner and return its

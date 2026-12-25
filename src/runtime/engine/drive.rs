@@ -24,8 +24,8 @@ pub(super) struct DriveHistory {
     // slots. Its evidence retires on ACK, backoff or terminal completion.
     active: [Option<(RequestId, DriveWrite)>; crate::CommandSocketCount::MAX.value() as usize],
     retired: [Option<DriveWrite>; 2],
-    // A button remains down even if a later manual drive changes the
-    // encoding selected by stop_all. Reserve it before the first write.
+    // The button is independent of both lens motors. Reserve it before
+    // the first write and retain it through an unconfirmed release.
     push_af: Option<Press>,
 }
 
@@ -62,12 +62,28 @@ impl DriveHistory {
         }
     }
 
-    pub(super) fn released(&mut self, release: TransmissionId) {
+    pub(super) fn focus_stopped(&mut self, stop: TransmissionId, release: bool) {
+        if !release {
+            // A late completion must never erase a newer drive. Remove older
+            // pre-ACK writes too, so a late ACK cannot resurrect the motor.
+            let stopped =
+                |write: DriveWrite| write.family == DriveFamily::Focus && write.transmission < stop;
+            for slot in &mut self.active {
+                if slot.is_some_and(|(_, write)| stopped(write)) {
+                    *slot = None;
+                }
+            }
+            let manual = &mut self.retired[DriveFamily::Focus.index()];
+            if manual.is_some_and(stopped) {
+                *manual = None;
+            }
+            return;
+        }
         if self
             .push_af
             .as_ref()
             .and_then(|press| press.written)
-            .is_some_and(|down| down < release)
+            .is_some_and(|down| down < stop)
         {
             self.push_af = None;
         }
@@ -76,6 +92,7 @@ impl DriveHistory {
     pub(super) fn record(&mut self, id: RequestId, write: DriveWrite) {
         if let Some(press) = self.push_af.as_mut().filter(|press| press.id == id) {
             press.written = Some(write.transmission);
+            return;
         }
         let slot = self.active.iter_mut().find(|slot| slot.is_none());
         debug_assert!(slot.is_some(), "a drive uses an available command socket");
@@ -98,7 +115,7 @@ impl DriveHistory {
         }
     }
 
-    pub(super) fn use_alternate(&self, axis: AffectedAxes) -> bool {
+    fn latest(&self, axis: AffectedAxes) -> Option<DriveWrite> {
         self.active
             .iter()
             .flatten()
@@ -106,14 +123,22 @@ impl DriveHistory {
             .chain(self.retired.into_iter().flatten())
             .filter(|write| write.family.axis() == axis)
             .max_by_key(|write| write.transmission)
-            .is_some_and(|write| match write.family {
-                DriveFamily::HighResolution => true,
-                DriveFamily::PushAf => {
-                    self.push_af.as_ref().and_then(|press| press.written)
-                        == Some(write.transmission)
-                }
-                DriveFamily::Focus | DriveFamily::Zoom => false,
-            })
+    }
+
+    pub(super) fn high_resolution_zoom(&self) -> bool {
+        self.latest(AffectedAxes::ZOOM)
+            .is_some_and(|write| write.family == DriveFamily::HighResolution)
+    }
+
+    /// Keep the normal lens STOP on an idle camera. A lone button press
+    /// only needs release, while concurrent lens movement needs both.
+    pub(super) fn focus_halt(&self) -> (bool, bool) {
+        let release = self
+            .push_af
+            .as_ref()
+            .is_some_and(|press| press.written.is_some());
+        let manual = !release || self.latest(AffectedAxes::FOCUS).is_some();
+        (manual, release)
     }
 }
 
@@ -156,11 +181,13 @@ impl DriveFamily {
         match self {
             Self::Zoom => StopCommand::ZoomStop,
             Self::Focus => StopCommand::FocusStop,
-            Self::HighResolution | Self::PushAf => self.alternate_stop(),
+            Self::HighResolution => StopCommand::Fr7ZoomHighResolutionStop,
+            Self::PushAf => StopCommand::PushAfRelease,
         }
     }
 
-    pub(crate) fn alternate_stop(self) -> StopCommand {
+    /// Only profiles with this additional STOP need wire-family tracking.
+    pub(crate) fn tracking_path(self) -> StopCommand {
         match self {
             Self::Zoom | Self::HighResolution => StopCommand::Fr7ZoomHighResolutionStop,
             Self::Focus | Self::PushAf => StopCommand::PushAfRelease,

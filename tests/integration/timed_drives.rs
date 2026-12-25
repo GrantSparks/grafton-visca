@@ -12,7 +12,7 @@ use std::time::Duration;
 use grafton_visca::{
     command::{focus, pan_tilt, zoom},
     config::SessionConfig,
-    operation::{DriveApplication, DriveReport, DriveStopReason, HaltOutcome},
+    operation::{DriveApplication, DriveCleanup, DriveReport, DriveStopReason, HaltOutcome},
     profiles::{AnyProfile, PtzOpticsG2, SonyFr7},
     types::{
         AffectedAxes, HighResolutionZoomSpeed, IndividualCameraId, PanSpeed, PanTiltDirection,
@@ -83,6 +83,7 @@ facade_matrix! {
             assert_eq!(fake.writes(), [ZOOM_TELE, ZOOM_STOP]);
         });
         assert_zoom_stopped(&report, DriveStopReason::Shutdown);
+        assert_eq!(report.cleanup, DriveCleanup::ZoomStop);
         assert!(session.take_drive_reports().is_empty());
     }
 
@@ -102,6 +103,7 @@ facade_matrix! {
             session.shutdown().expect("request shutdown");
         });
         assert_zoom_stopped(&zoom, DriveStopReason::Shutdown);
+        assert_eq!(zoom.cleanup, DriveCleanup::ZoomHighResolutionStop);
         wait!(session.close()).expect("close");
         let session = open!(fake, config).expect("FR7 session");
         let camera = session.camera::<AnyProfile>(CAMERA).expect("runtime camera");
@@ -112,6 +114,7 @@ facade_matrix! {
             session.shutdown().expect("request shutdown");
         });
         assert_eq!(hold.axes, AffectedAxes::FOCUS);
+        assert_eq!(hold.cleanup, DriveCleanup::PushAutoFocusRelease);
         assert!(matches!(hold.halt.expect("release").focus, HaltOutcome::Applied));
         wait!(session.close()).expect("close");
         assert_eq!(fake.take_payloads(), [
@@ -138,10 +141,209 @@ mod deadlines {
     const INTERVAL: Duration = Duration::from_millis(500);
     const WIDE: &[u8] = &[0x81, 1, 4, 7, 3, 0xff];
     const NEAR: &[u8] = &[0x81, 1, 4, 8, 3, 0xff];
+    const PAN_STOP: &[u8] = &[0x81, 1, 6, 1, 12, 10, 3, 3, 0xff];
     const SET_ZOOM: &[u8] = &[0x81, 1, 4, 0x47, 1, 0, 0, 0, 0xff];
 
     facade_matrix! {
         paused:
+        fn shutdown_preserves_every_cleanup_with_a_full_ordinary_queue() {
+            for pan_last in [false, true] {
+                let fake = FakeCamera::visca(|request, reply| {
+                    if request[1] != 9 {
+                        reply.reply(frames::ack(1)).reply(frames::complete(1));
+                    }
+                });
+                let config = fr7().with_admission_capacity(std::num::NonZeroUsize::MIN);
+                let session = open!(fake, config).expect("FR7");
+                let camera = session.camera::<SonyFr7>(CAMERA).expect("camera");
+                let pan = pan_tilt::Drive::new(PanTiltDirection::Left,
+                    PanTiltSpeed::new(PanSpeed::new(3).expect("pan"), TiltSpeed::new(3).expect("tilt")));
+                let duration = DriveReport::MAX_DURATION;
+                let mut holds = Vec::new();
+                let stops = if pan_last {
+                    [ZOOM_STOP, FOCUS_STOP, RELEASE, PAN_STOP]
+                } else {
+                    [ZOOM_STOP, PAN_STOP, FOCUS_STOP, RELEASE]
+                };
+                for stop in stops {
+                    let (hold, cleanup) = match stop {
+                        ZOOM_STOP => (camera.start_drive_for(&zoom::Tele, duration), DriveCleanup::ZoomStop),
+                        PAN_STOP => (camera.start_drive_for(&pan, duration), DriveCleanup::PanTiltStop),
+                        FOCUS_STOP => (camera.start_drive_for(&focus::Near, duration), DriveCleanup::FocusStop),
+                        RELEASE => (camera.start_drive_for(&focus::PushAutoFocusPress, duration), DriveCleanup::PushAutoFocusRelease),
+                        _ => unreachable!(),
+                    };
+                    holds.push((hold.expect("drive admitted"), cleanup));
+                    wait_for_reads!(fake, 2 * holds.len());
+                }
+                let querying = camera.clone();
+                let (inquiry, ()) = together!({
+                    wait!(querying.power().status())
+                }, {
+                    wait_for_writes!(fake, 5);
+                    wait!(session.clone().close()).expect("close");
+                });
+                assert!(inquiry.is_err());
+                assert_eq!(&fake.take_payloads()[5..], &stops);
+                for (mut hold, expected) in holds {
+                    let report = wait!(hold.wait(None)).expect("wait").expect("ready").take().expect("report");
+                    assert_eq!(report.cleanup, expected);
+                    assert!(matches!(report.application, DriveApplication::Applied));
+                    assert_eq!(report.stop_reason, DriveStopReason::Shutdown);
+                    report.halt.expect("cleanup").into_result().expect("confirmed");
+                }
+                assert!(session.take_drive_reports().is_empty());
+            }
+        }
+
+        fn one_halt_covers_the_button_and_manual_focus_in_either_order() {
+            for bounded in [false, true] {
+                for press_first in [false, true] {
+                    let fake = FakeCamera::visca(|_, reply| {
+                        reply.reply(frames::ack(1)).reply(frames::complete(1));
+                    });
+                    let session = open!(fake, fr7()).expect("FR7");
+                    let camera = session.camera::<SonyFr7>(CAMERA).expect("camera");
+                    let mut holds = Vec::new();
+                    for press in [press_first, !press_first] {
+                        if bounded {
+                            holds.push(if press {
+                                camera.start_drive_for(&focus::PushAutoFocusPress, INTERVAL * 4)
+                            } else {
+                                camera.start_drive_for(&focus::Near, INTERVAL * 4)
+                            }.expect("drive"));
+                            wait_for_reads!(fake, 2 * holds.len());
+                        } else {
+                            let mut op = if press {
+                                wait!(camera.focus().push_auto_focus_press())
+                            } else {
+                                wait!(camera.focus().near())
+                            }.expect("ordinary drive");
+                            wait!(op.applied()).expect("applied");
+                        }
+                    }
+                    let halt = wait!(camera.motion().stop_all()).expect("halt");
+                    assert!(matches!(halt.focus, HaltOutcome::Applied));
+                    halt.into_result().expect("all confirmed");
+                    assert_eq!(&fake.take_payloads()[2..], &[PAN_STOP, ZOOM_STOP, FOCUS_STOP, RELEASE]);
+                    for mut hold in holds {
+                        let report = wait!(hold.wait(None)).expect("wait").expect("ready").take().expect("report");
+                        assert_eq!(report.stop_reason, DriveStopReason::Superseded);
+                        assert!(report.halt.is_none());
+                    }
+                    let mut next = wait!(camera.focus().near()).expect("new movement");
+                    wait!(next.applied()).expect("applied");
+                    pause!(INTERVAL * 5);
+                    wait!(session.close()).expect("close");
+                    assert_eq!(fake.take_payloads(), [NEAR]);
+                }
+            }
+        }
+
+        fn a_failed_focus_action_leaves_only_its_own_deadline_armed() {
+            for failed in [FOCUS_STOP, RELEASE] {
+                let mut reject = true;
+                let fake = FakeCamera::visca(move |frame, answer| {
+                    if frame == failed && std::mem::take(&mut reject) {
+                        answer.reply([0x90, 0x60, 0x41, 0xff]);
+                    } else {
+                        answer.reply(frames::ack(1)).reply(frames::complete(1));
+                    }
+                });
+                let session = open!(fake, fr7()).expect("FR7");
+                let camera = session.camera::<SonyFr7>(CAMERA).expect("camera");
+                let mut press = camera.start_drive_for(&focus::PushAutoFocusPress, INTERVAL * 4).expect("press");
+                wait_for_reads!(fake, 2);
+                let mut manual = camera.start_drive_for(&focus::Near, INTERVAL * 4).expect("manual");
+                wait_for_reads!(fake, 4);
+                let halt = wait!(camera.motion().stop_all()).expect("halt");
+                assert_eq!(fake.take_payloads(), [PRESS, NEAR, PAN_STOP, ZOOM_STOP, FOCUS_STOP, RELEASE]);
+                assert!(matches!(halt.focus, HaltOutcome::Failed(_)));
+                for (action, result) in [(FOCUS_STOP, halt.focus_stop()), (RELEASE, halt.push_auto_focus_release())] {
+                    if action == failed {
+                        assert!(matches!(result, HaltOutcome::Failed(_)));
+                    } else {
+                        assert!(matches!(result, HaltOutcome::Applied));
+                    }
+                }
+                assert!(halt.into_result().is_err());
+                if failed == RELEASE {
+                    assert!(wait!(camera.focus().push_auto_focus_press()).is_err());
+                }
+                for (action, pending) in [(FOCUS_STOP, &mut manual), (RELEASE, &mut press)] {
+                    let report = wait!(pending.wait(None)).expect("wait").expect("ready").take().expect("report");
+                    if action == failed {
+                        assert_eq!(report.stop_reason, DriveStopReason::Expired);
+                        assert!(matches!(report.halt.expect("retried").focus, HaltOutcome::Applied));
+                    } else {
+                        assert_eq!(report.stop_reason, DriveStopReason::Superseded);
+                        assert!(report.halt.is_none());
+                    }
+                }
+                pause!(INTERVAL);
+                wait!(session.close()).expect("close");
+                assert_eq!(fake.take_payloads(), [failed]);
+            }
+        }
+
+        fn abandoned_focus_failures_are_identifiable_after_close_and_redelivery() {
+            for (press_first, failed) in [(true, RELEASE), (false, FOCUS_STOP)] {
+                let fake = FakeCamera::visca(move |frame, reply| {
+                    if frame == failed {
+                        reply.reply([0x90, 0x60, 0x41, 0xff]);
+                    } else {
+                        reply.reply(frames::ack(1)).reply(frames::complete(1));
+                    }
+                });
+                let session = open!(fake, fr7()).expect("FR7");
+                let camera = session.camera::<SonyFr7>(CAMERA).expect("camera");
+                let mut holds = Vec::new();
+                for press in [press_first, !press_first] {
+                    holds.push(if press {
+                        camera.start_drive_for(&focus::PushAutoFocusPress, DriveReport::MAX_DURATION)
+                    } else {
+                        camera.start_drive_for(&focus::Near, DriveReport::MAX_DURATION)
+                    }.expect("drive"));
+                    wait_for_reads!(fake, 2 * holds.len());
+                }
+                drop(holds);
+                wait_for_writes!(fake, 4);
+                wait!(session.clone().close()).expect("close");
+                let mut claims = session.claim_drive_reports();
+                assert_eq!(claims.len(), 2);
+                assert!(session.take_drive_reports().is_empty());
+                for claim in &mut claims {
+                    let report = claim.report().expect("borrow");
+                    assert_eq!(report.axes, AffectedAxes::FOCUS);
+                    assert_eq!(report.stop_reason, DriveStopReason::Abandoned);
+                    let halt = report.halt.as_ref().expect("cleanup");
+                    let release = report.cleanup == DriveCleanup::PushAutoFocusRelease;
+                    let (action, other) = if release {
+                        (halt.push_auto_focus_release(), halt.focus_stop())
+                    } else {
+                        assert_eq!(report.cleanup, DriveCleanup::FocusStop);
+                        (halt.focus_stop(), halt.push_auto_focus_release())
+                    };
+                    assert!(matches!(other, HaltOutcome::NotRequested));
+                    if release == press_first {
+                        assert!(matches!(action, HaltOutcome::Failed(_)));
+                    } else {
+                        assert!(matches!(action, HaltOutcome::Applied));
+                        assert!(claim.take().is_some());
+                    }
+                }
+                drop(claims);
+                let failed_reports = session.take_drive_reports();
+                assert_eq!(failed_reports.len(), 1);
+                assert_eq!(failed_reports[0].cleanup, if press_first {
+                    DriveCleanup::PushAutoFocusRelease
+                } else {
+                    DriveCleanup::FocusStop
+                });
+                assert!(session.claim_drive_reports().is_empty());
+            }
+        }
+
         fn observation_and_delivery_keep_the_original_result_slot() {
             let fake = FakeCamera::acking(1);
             let config = config().with_admission_capacity(std::num::NonZeroUsize::MIN);
@@ -275,6 +477,7 @@ mod deadlines {
             });
             assert_zoom_stopped(&first, DriveStopReason::Expired);
             assert_eq!(queued.stop_reason, DriveStopReason::NotStarted);
+            assert_eq!(queued.cleanup, DriveCleanup::ZoomStop);
             assert!(matches!(queued.application, DriveApplication::Failed(_)));
             assert!(queued.halt.is_none());
             pause!(Duration::from_secs(3));
@@ -308,6 +511,7 @@ mod deadlines {
                     assert!(now!() - started < Duration::from_secs(1));
                 } else {
                     assert_eq!(first.stop_reason, DriveStopReason::Superseded);
+                    assert_eq!(first.cleanup, DriveCleanup::ZoomStop);
                     assert!(first.halt.is_none());
                     assert_zoom_stopped(&replacement, DriveStopReason::Expired);
                     assert!(now!() - started >= Duration::from_secs(2));

@@ -1702,8 +1702,10 @@ macro_rules! motion_table {
             /// Orders a halt of supported pan/tilt, zoom, and focus movement.
             ///
             /// The owner fences older declared motion at acceptance and
-            /// dispatches one STOP per supported axis under a common deadline,
-            /// respecting protocol gates. Later motion on an affected axis
+            /// dispatches the required STOPs under a common deadline. A manual
+            /// focus drive and a held Push AF button require separate actions.
+            /// Inspect both results in [`crate::operation::HaltReport`].
+            /// Later motion on an affected axis
             /// waits while its STOP can still write, including a retry after
             /// [`Error::CommandBufferFull`](crate::Error::CommandBufferFull).
             /// An applied STOP in the report confirms protocol

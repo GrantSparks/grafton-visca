@@ -128,6 +128,7 @@ impl Target {
             },
         };
         reply["stop_reason"] = json!(drive.stop_reason);
+        reply["cleanup"] = json!(drive.cleanup);
         reply["duration_ms"] = json!(drive.duration.as_millis());
         reply["admitted"] = json!(true);
         reply["applied"] = json!(matches!(drive.application, DriveApplication::Applied));

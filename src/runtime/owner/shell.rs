@@ -156,7 +156,7 @@ pub(super) enum ReceivePause {
 #[derive(Debug)]
 pub(super) struct Resume(Continuation);
 
-// The halt owns three inline requests; boxing would allocate at this boundary.
+// The halt owns its inline requests; boxing would allocate at this boundary.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 enum Continuation {
@@ -465,27 +465,18 @@ impl OwnerShellCore {
                 }
             }
             OwnerEvent::Cancellation(CancellationBoundary::Halt(halt)) => {
-                let accepted = halt
-                    .claim
-                    .claim(&halt.reply, selected_at)
-                    .and_then(|remaining| {
-                        self.lifecycle
-                            .fence_order(
-                                &self.state.motion,
-                                halt.prepared.target,
-                                halt.prepared.axes,
-                                halt.reply.is_owned(),
-                            )
-                            .map(|cutoff| (cutoff, remaining))
-                            .map_err(|error| AdmissionRejection {
-                                error,
-                                record: true,
-                            })
-                    });
+                let accepted = halt.claim.claim(&halt, selected_at).and_then(|remaining| {
+                    self.lifecycle
+                        .fence_order(&self.state.motion, halt.target, halt.axes, halt.is_owned())
+                        .map(|cutoff| (cutoff, remaining))
+                        .map_err(|error| AdmissionRejection {
+                            error,
+                            record: true,
+                        })
+                });
                 match accepted {
                     Ok((cutoff, remaining)) => {
-                        let (turn, effects) =
-                            self.state.begin_halt(&halt.prepared, cutoff, selected_at);
+                        let (turn, effects) = self.state.begin_halt(&halt, cutoff, selected_at);
                         TurnStep::Drive {
                             effects,
                             then: Resume(Continuation::AdmitHalt {
@@ -566,15 +557,9 @@ impl OwnerShellCore {
                 remaining,
                 engine_turn,
             } => {
-                let (receipt, effects) = self.state.accept_halt(
-                    turn,
-                    halt.prepared,
-                    halt.claim.deadline(),
-                    cutoff,
-                    remaining,
-                    engine_turn,
-                );
-                halt.reply.admitted(&mut self.state, receipt);
+                let effects = self
+                    .state
+                    .accept_halt(turn, halt, cutoff, remaining, engine_turn);
                 TurnStep::Drive {
                     effects,
                     then: Resume::done(TurnOutcome::Continue),
@@ -1816,16 +1801,16 @@ mod tests {
         let (reply, halted) = flume::bounded(1);
         handle
             .cancellations
-            .try_send(CancellationBoundary::Halt(HaltBoundary {
-                prepared: crate::prepared::PreparedHalt {
+            .try_send(CancellationBoundary::Halt(HaltBoundary::caller(
+                crate::prepared::PreparedHalt {
                     target: TargetSlot::CAMERA_1,
                     axes: None,
-                    requests: [None, None, None],
+                    requests: [None, None, None, None],
                     budget: Duration::from_secs(1),
                 },
-                claim: AdmissionValidity::until(Instant::now() + Duration::from_secs(1)).into(),
-                reply: reply.into(),
-            }))
+                AdmissionValidity::until(Instant::now() + Duration::from_secs(1)).into(),
+                reply,
+            )))
             .unwrap();
         let (reply, controlled) = flume::bounded(1);
         handle
@@ -2120,20 +2105,21 @@ mod tests {
         let now = Instant::now();
         let (handle, mut core) = owner();
         let (reply, receiver) = flume::bounded(1);
-        let halt = CancellationBoundary::Halt(HaltBoundary {
-            prepared: crate::prepared::PreparedHalt {
+        let halt = CancellationBoundary::Halt(HaltBoundary::caller(
+            crate::prepared::PreparedHalt {
                 target: TargetSlot::CAMERA_1,
                 axes: Some(crate::AffectedAxes::MOVEMENT),
                 requests: [
                     Some(Ok(declared_request(true).into())),
                     Some(Ok(declared_request(true).into())),
                     None,
+                    None,
                 ],
                 budget: Duration::from_secs(1),
             },
-            claim: AdmissionValidity::until(now + Duration::from_secs(1)).into(),
-            reply: reply.into(),
-        });
+            AdmissionValidity::until(now + Duration::from_secs(1)).into(),
+            reply,
+        ));
         handle.shutdown().unwrap();
         let step = core.handle(OwnerEvent::Cancellation(halt), &mut Datagrams, now, false);
         assert!(matches!(step, TurnStep::Done(TurnOutcome::Continue)));
@@ -2172,20 +2158,21 @@ mod tests {
             let (reply, receiver) = flume::bounded(1);
             handle
                 .cancellations
-                .try_send(CancellationBoundary::Halt(HaltBoundary {
-                    prepared: crate::prepared::PreparedHalt {
+                .try_send(CancellationBoundary::Halt(HaltBoundary::caller(
+                    crate::prepared::PreparedHalt {
                         target: TargetSlot::CAMERA_1,
                         axes: Some(crate::AffectedAxes::MOVEMENT),
                         requests: [
                             Some(Ok(declared_request(true).into())),
                             Some(Ok(declared_request(true).into())),
                             None,
+                            None,
                         ],
                         budget: Duration::from_millis(10),
                     },
-                    claim: validity.into(),
-                    reply: reply.into(),
-                }))
+                    validity.into(),
+                    reply,
+                )))
                 .unwrap();
             replies.push(receiver);
         }
@@ -2267,16 +2254,16 @@ mod tests {
         let (reply, receipt) = flume::bounded(1);
         handle
             .cancellations
-            .send(CancellationBoundary::Halt(HaltBoundary {
-                prepared: crate::prepared::PreparedHalt {
+            .send(CancellationBoundary::Halt(HaltBoundary::caller(
+                crate::prepared::PreparedHalt {
                     target: TargetSlot::CAMERA_1,
                     axes: Some(crate::AffectedAxes::ZOOM),
-                    requests: [None, Some(Ok(declared_request(true).into())), None],
+                    requests: [None, Some(Ok(declared_request(true).into())), None, None],
                     budget: Duration::from_secs(1),
                 },
-                claim: AdmissionValidity::until(deadline).into(),
-                reply: reply.into(),
-            }))
+                AdmissionValidity::until(deadline).into(),
+                reply,
+            )))
             .unwrap();
         // This arrives after halt enqueue but before owner acceptance. It
         // must belong to the same fence as the first channel-retained move.
@@ -2297,7 +2284,10 @@ mod tests {
             step = core.resume(then, &mut Datagrams);
         }
         let halt = receipt.recv().unwrap().unwrap();
-        assert!(matches!(halt.slots[1], Some(Ok(_))));
+        assert!(matches!(
+            halt.slots[1],
+            super::super::halt::HaltSlot::Requested(Ok(_))
+        ));
         for reply in [first, second] {
             let boundary = core.receivers.admissions.recv().unwrap();
             let step = core.handle(

@@ -368,7 +368,7 @@ fn observer_resolution_distinguishes_receiver_loss_from_duplicate_delivery() {
     );
 }
 
-/// D26 (#778): the permit pool's two budgets.
+/// Ordinary admission, urgent control and protected drive cleanup.
 mod control_reserve {
     use super::*;
     use crate::runtime::engine::{CommandReply, ControlPolicy, RetryPolicy, TimeoutPolicy};
@@ -416,6 +416,34 @@ mod control_reserve {
         reserves[TargetSlot::CAMERA_1] = 2;
         reserves[TargetSlot::CAMERA_2] = 1;
         AdmissionPermitPool::new(1, reserves)
+    }
+
+    #[test]
+    fn drive_permits_are_bounded_per_target_and_cannot_starve_explicit_stops() {
+        let pool = pool();
+        let first = TargetSlot::CAMERA_1;
+        let second = TargetSlot::CAMERA_2;
+        let mut held: Vec<_> = (0..3)
+            .map(|_| pool.reserve_cleanup(first).unwrap())
+            .collect();
+        assert!(matches!(
+            pool.reserve_cleanup(first),
+            Err(Error::RuntimeQueueFull { capacity: 3 })
+        ));
+        let _other = pool.reserve_cleanup(second).unwrap();
+        let _ordinary = pool.try_acquire_ordinary().unwrap();
+        let stop = request(1, CommandReply::Stop);
+        let _stops = [
+            pool.try_acquire(&stop).unwrap(),
+            pool.try_acquire(&stop).unwrap(),
+        ];
+        assert!(matches!(
+            pool.try_acquire(&stop),
+            Err(Error::ControlReserveExhausted { .. })
+        ));
+        held.pop();
+        let _reused = pool.reserve_cleanup(first).unwrap();
+        assert!(pool.reserve_cleanup(first).is_err());
     }
 
     /// A waiter may resubmit inside its wake callback, before the owner returns
@@ -1270,31 +1298,34 @@ mod metrics {
         let prepared = crate::prepared::PreparedHalt {
             target: TargetSlot::CAMERA_1,
             axes: Some(AffectedAxes::PAN_TILT),
-            requests: [None, None, None],
+            requests: [None, None, None, None],
             budget: ACK,
         };
-        let (turn, effects) = state.begin_halt(&prepared, 2, delivered);
-        for effect in effects {
-            assert!(matches!(
-                state.apply_effect(effect, delivered),
-                AppliedEffect::None
-            ));
-        }
-        let (receipt, effects) = state.accept_halt(
-            turn,
+        let (reply, receiver) = flume::bounded(1);
+        let halt = halt::HaltBoundary::caller(
             prepared,
-            halt_deadline,
-            2,
-            remaining,
-            EngineTurn::Complete,
+            boundary::AdmissionValidity::until(halt_deadline).into(),
+            reply,
         );
+        let (turn, effects) = state.begin_halt(&halt, 2, delivered);
         for effect in effects {
             assert!(matches!(
                 state.apply_effect(effect, delivered),
                 AppliedEffect::None
             ));
         }
-        assert!(receipt.slots.iter().all(Option::is_none));
+        let effects = state.accept_halt(turn, halt, 2, remaining, EngineTurn::Complete);
+        for effect in effects {
+            assert!(matches!(
+                state.apply_effect(effect, delivered),
+                AppliedEffect::None
+            ));
+        }
+        let receipt = receiver.try_recv().unwrap().unwrap();
+        assert!(receipt
+            .slots
+            .iter()
+            .all(|slot| matches!(slot, halt::HaltSlot::Unsupported)));
         observation.poll();
         let terminal = observation
             .terminal
@@ -2108,20 +2139,26 @@ mod metrics {
                 Some(Ok(stop.clone().into())),
                 Some(Ok(stop.clone().into())),
                 Some(Ok(stop.into())),
+                None,
             ],
             budget: ACK,
         };
-        let (turn, effects) = state.begin_halt(&prepared, 1, now);
+        let (reply, receiver) = flume::bounded(1);
+        let halt = halt::HaltBoundary::caller(
+            prepared,
+            boundary::AdmissionValidity::until(now + ACK).into(),
+            reply,
+        );
+        let (turn, effects) = state.begin_halt(&halt, 1, now);
         for effect in effects {
             assert!(matches!(
                 state.apply_effect(effect, now),
                 AppliedEffect::None
             ));
         }
-        let (receipt, effects) = state.accept_halt(
+        let effects = state.accept_halt(
             turn,
-            prepared,
-            now + ACK,
+            halt,
             1,
             crate::runtime::engine::NonZeroDuration::new(ACK).unwrap(),
             EngineTurn::Complete,
@@ -2132,10 +2169,12 @@ mod metrics {
                 AppliedEffect::None
             ));
         }
-        for slot in receipt.slots {
+        let receipt = receiver.try_recv().unwrap().unwrap();
+        assert!(matches!(receipt.slots[3], halt::HaltSlot::Unsupported));
+        for slot in &receipt.slots[..3] {
             assert!(matches!(
                 slot,
-                Some(Err(Error::ControlReserveExhausted { .. }))
+                halt::HaltSlot::Requested(Err(Error::ControlReserveExhausted { .. }))
             ));
         }
         assert_eq!(state.metrics.admission_rejected, 3);

@@ -471,11 +471,11 @@ impl EntryTable {
         self.halt_alternatives.insert(id, wire);
     }
 
-    pub(super) fn halt_target(&self, id: RequestId) -> Option<(TargetSlot, crate::AffectedAxes)> {
+    pub(super) fn halt_target(&self, id: RequestId) -> Option<TargetSlot> {
         let entry = self.entries.get(&id)?;
         let context = entry.request.context();
         (context.dispatch_deadline.is_some() && self.halt_alternatives.contains_key(&id))
-            .then_some((context.target, context.motion?.axes))
+            .then_some(context.target)
     }
 
     pub(super) fn select_halt_stop(&mut self, id: RequestId, use_alternate: bool) {

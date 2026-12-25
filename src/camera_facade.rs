@@ -375,9 +375,11 @@ macro_rules! camera_facade {
             ///
             /// Pass a continuous [`crate::request::DriveCommand`] such as
             /// [`crate::command::zoom::Tele`]. The owner checks the profile,
-            /// speed and STOP before admission. A rejected submission returns
-            /// an error. After admission inspect [`crate::operation::DriveReport`],
-            /// including the STOP outcome even when the drive failed.
+            /// speed and STOP and reserves cleanup and report capacity before
+            /// movement. A rejected submission returns an error. Inspect
+            /// [`crate::operation::DriveReport::cleanup`] for the planned
+            /// action and [`crate::operation::DriveReport::halt`] for its
+            /// outcome even when the drive failed.
             ///
             /// Dropping the async future withdraws pending work or expedites
             /// cleanup after admission. The session retains abandoned reports

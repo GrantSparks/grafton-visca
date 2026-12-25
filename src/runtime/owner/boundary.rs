@@ -604,7 +604,7 @@ impl CancellationBoundary {
                 let _ = reply.try_send(Err(error));
             }
             Self::Halt(halt) => {
-                halt.reply.fail(error);
+                halt.fail(error);
             }
         }
     }
@@ -1003,7 +1003,7 @@ impl OwnerHandleCore {
     /// handles.
     pub(super) fn new(state: &OwnerState) -> (Self, OwnerEnds) {
         let permits = state.permits();
-        let boundary_capacity = permits.total_capacity();
+        let boundary_capacity = permits.boundary_capacity();
         // Cancellation is deliberately a small independent lane. Saturation
         // applies backpressure on the sending handle; it never falls back to
         // a lossy `try_send` path.
