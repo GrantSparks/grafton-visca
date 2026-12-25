@@ -65,10 +65,10 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         example = runpy.run_path(str(HERE.parent / "examples/multi_camera.py"))
         with Recorder() as left, Recorder() as right:
             positions = await example["zoom_positions"](left.address, right.address)
-            self.assertEqual(len(positions), 2)
-            self.assertTrue(all(isinstance(p, ZoomPosition) for p in positions))
-            self.assertEqual(left.writes, [ZOOM])
-            self.assertEqual(right.writes, [ZOOM])
+        self.assertEqual(len(positions), 2)
+        self.assertTrue(all(isinstance(p, ZoomPosition) for p in positions))
+        self.assertEqual(left.writes, [ZOOM])
+        self.assertEqual(right.writes, [ZOOM])
 
         with Peer(lambda _: ()) as left, Peer() as right:
             async with (

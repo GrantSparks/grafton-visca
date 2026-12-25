@@ -92,8 +92,9 @@ class RecorderTests(unittest.TestCase):
                     pass
             finally:
                 sys.setswitchinterval(previous)
-            self.check_timing(peer, pending.result(timeout=BUDGET))
+            result = pending.result(timeout=BUDGET)
             self.assertEqual(camera.take_drive_reports(), ())
+        self.check_timing(peer, result)
 
     def test_owner_deadline_with_stalled_loop(self):
         async def stall():
@@ -103,8 +104,9 @@ class RecorderTests(unittest.TestCase):
                     await asyncio.to_thread(peer.wait, 1)
                     self.assertFalse(pending.done())
                     time.sleep(0.7)
-                    self.check_timing(peer, await pending)
+                    result = await pending
                     self.assertEqual(camera.take_drive_reports(), ())
+            self.check_timing(peer, result)
 
         asyncio.run(stall())
 
