@@ -57,6 +57,12 @@ with SerialBus.open("/dev/ttyUSB0", targets=[Target(1, g2), Target(2, g2)]) as b
     print(bus.camera(2).zoom.position())
 ```
 
+The camera's `target`, `power`, `pan_tilt`, `zoom`, `focus`, `presets` and
+`motion` properties are read-only. Each camera keeps the same control views
+and the canonical registry profile for its lifetime. If earlier code assigned
+another target or copied a control between cameras, select the other endpoint
+with `bus.camera(id)` instead. This also applies to `AsyncSerialBus`.
+
 Views retain the owner. Closing any camera on a bus closes the entire
 connection. `close()` is idempotent, wakes pending work and waits for transport
 teardown. Using a closed view raises `SessionClosed`. If the context body and
@@ -69,6 +75,28 @@ Catch `ViscaError` and inspect `kind`, `stage`, `certainty`, `recovery` and
 corresponding value is `None`. Only `Recovery.RESUBMIT` permits repeating
 a command. Reconcile an uncertain result by checking current state.
 
+Keep cameras, control views and receipts in the process that opened them.
+A worker can raise a `ViscaError` or `DriveError` through a process pool.
+The supervisor receives the structured failure or complete drive report,
+including any exception notes. For example, when the worker has closed its
+session, a supervisor can arrange a fresh inquiry before deciding what to do.
+
+```python
+from grafton_visca import DriveError, Recovery, ViscaError
+
+try:
+    result = future.result()
+except ViscaError as error:
+    if error.recovery is Recovery.RECONCILE:
+        request_state_check(error.operation_id, error.axes)
+    raise
+except DriveError as error:
+    request_state_check(error.report.id, error.report.axes)
+    raise
+```
+
+Here `request_state_check` is application code. It must not replay the move.
+
 ## Movement and recovery
 
 Keep the entire movement area clear. Use `pan_tilt.home()`,
@@ -76,8 +104,24 @@ Keep the entire movement area clear. Use `pan_tilt.home()`,
 tilt_speed=…)`, `pan_tilt.relative(...)`, `zoom.set_position(zoom_code)`,
 `focus.set_position(focus_code)`, `focus.infinity()` or
 `presets.recall(number)` where supported. Speeds are exact protocol codes
-and presets are zero-based. Rust validates the selected profile, mount and
-ranges before dispatch.
+and presets are zero-based. Zero is a valid preset and can be a valid
+lens code. Choose the target deliberately.
+
+Both facades accept built-in `int` for lens codes, speeds and preset numbers,
+and built-in `int` or `float` for degrees and drive durations in seconds.
+Convert other numeric types explicitly. Booleans and numeric subclasses
+raise a `TypeError` naming the parameter. Boolean options such as
+`high_resolution` still take `True` or `False`. Integers outside signed
+64-bit storage for a code or too large to convert to a float for degrees
+or duration raise `OverflowError`.
+
+Rust checks finite angles at Python precision against the selected profile
+and mount before rounding. Absolute positions use the inclusive limits in
+`profile.pan_tilt.pan_degrees` and `profile.pan_tilt.tilt_for(mount).degrees`
+where available. Relative moves use the signed span of each raw axis before
+endpoint rounding. An offset within that span does not guarantee room to
+move from the current position. Unsupported or out-of-range requests raise
+`ViscaError`. These validation failures send no command.
 
 [The movement example](examples/movement.py) waits twice on one receipt.
 

@@ -1,6 +1,11 @@
+import asyncio
+import math
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+from inspect import iscoroutinefunction
 
+from error_transport import assert_round_trips
 from peer import (
     ACK,
     BUDGET,
@@ -25,6 +30,7 @@ from peer import (
 )
 
 from grafton_visca import (
+    AsyncCamera,
     Axes,
     Camera,
     CancellationNotSupported,
@@ -33,18 +39,149 @@ from grafton_visca import (
     ConcurrentWaitError,
     ErrorKind,
     FailureStage,
+    FocusDirection,
     HaltStatus,
     Mount,
     ObservationTimeout,
     ObservedStable,
     OperationCancelled,
+    PanTiltDirection,
     Profile,
     ProfileCompletion,
     Recovery,
     SessionClosed,
     Superseded,
     ViscaError,
+    ZoomDirection,
 )
+
+
+@asynccontextmanager
+async def motion_session(facade, profile, mount=None):
+    transport = "tcp" if profile is G2 else "udp"
+    with Peer(transport=transport) as peer:
+        camera = getattr(facade, transport)(peer.address, profile=profile, mount=mount)
+        if facade is Camera:
+            with camera:
+                yield peer, camera
+        else:
+            async with camera as connected:
+                yield peer, connected
+
+
+async def submit(method, *args, **kwargs):
+    if iscoroutinefunction(method):
+        return await method(*args, **kwargs)
+    return await asyncio.to_thread(method, *args, **kwargs)
+
+
+async def apply(method, *args, **kwargs):
+    receipt = await submit(method, *args, **kwargs)
+    await submit(receipt.applied, 2)
+
+
+MOVE = dict(pan_degrees=0, tilt_degrees=0, pan_speed=1, tilt_speed=1)
+
+
+class MotionInputs(unittest.IsolatedAsyncioTestCase):
+    async def reject(self, peer, method, args, error, name=""):
+        with self.subTest(method=method.__qualname__, arguments=args):
+            with self.assertRaisesRegex(error, name):
+                await submit(method, **args)
+            self.assertEqual(peer.writes, [])
+
+    async def check_codes(self, peer, camera):
+        for method, name, invalid in (
+            (camera.zoom.set_position, "zoom_code", 16385),
+            (camera.focus.set_position, "focus_code", -1),
+            (camera.presets.recall, "number", 128),
+        ):
+            for value in (False, True, 1.0):
+                await self.reject(peer, method, {name: value}, TypeError, name)
+            for value in (1 << 63, -(1 << 63) - 1):
+                await self.reject(peer, method, {name: value}, OverflowError, name)
+            await self.reject(peer, method, {name: invalid}, ViscaError)
+        axes = camera.pan_tilt
+        for method in (axes.absolute, axes.relative):
+            for name in MOVE:
+                for value in (False, True):
+                    await self.reject(
+                        peer, method, MOVE | {name: value}, TypeError, name
+                    )
+                huge = MOVE | {name: 1 << 1024}
+                await self.reject(peer, method, huge, OverflowError, name)
+            await self.reject(peer, method, MOVE | {"pan_speed": 25}, ViscaError)
+        for control, direction, speeds in (
+            (axes, PanTiltDirection.UP, dict(pan_speed=1, tilt_speed=1)),
+            (camera.focus, FocusDirection.NEAR, dict(speed=1)),
+            (camera.zoom, ZoomDirection.IN, dict(speed=1)),
+        ):
+            drive = dict(direction=direction, duration=0.2, **speeds)
+            for name in ("duration", *speeds):
+                args = drive | {name: True}
+                await self.reject(peer, control.drive_for, args, TypeError, name)
+        await self.reject(
+            peer, camera.zoom.stop, dict(high_resolution=True), ViscaError
+        )
+        await apply(camera.presets.recall, 0)
+        await apply(camera.zoom.set_position, 0)
+        await apply(camera.focus.set_position, 0)
+        await apply(camera.zoom.stop, high_resolution=False)
+        self.assertEqual(
+            peer.writes,
+            [
+                wire("Preset[Recall,0]"),
+                bytes.fromhex("81 01 04 47 00 00 00 00 ff"),
+                bytes.fromhex("81 01 04 48 00 00 00 00 ff"),
+                ZOOM_STOP,
+            ],
+        )
+
+    async def test_numeric_arguments_and_zero_codes(self):
+        for facade in (Camera, AsyncCamera):
+            with self.subTest(facade=facade):
+                async with motion_session(facade, G2) as (peer, camera):
+                    await self.check_codes(peer, camera)
+
+    async def check_bounds(self, peer, camera, relative):
+        axes = camera.pan_tilt
+        move = axes.relative if relative else axes.absolute
+        limits = camera.target.profile.pan_tilt
+        bounds = (limits.pan_degrees, limits.tilt_for(camera.target.mount).degrees)
+        # FR7 publishes whole degrees, including its relative spans.
+        ranges = [
+            (axis.min - axis.max, axis.max - axis.min)
+            if relative
+            else (axis.min, axis.max)
+            for axis in bounds
+        ]
+        for name, (low, high) in zip(
+            ("pan_degrees", "tilt_degrees"), ranges, strict=True
+        ):
+            for value in (
+                math.nextafter(low, -math.inf),
+                math.nextafter(high, math.inf),
+                math.inf,
+                -math.inf,
+                math.nan,
+            ):
+                await self.reject(peer, move, MOVE | {name: value}, ViscaError, name)
+        for pan, tilt in zip(*ranges, strict=True):
+            await apply(move, pan, tilt, pan_speed=1, tilt_speed=1)
+        await apply(axes.stop)
+        self.assertEqual(len(peer.writes), 3)
+        self.assertEqual(peer.writes[-1][1:4], PAN_STOP[1:4])
+
+    async def test_original_precision_and_installation(self):
+        for facade in (Camera, AsyncCamera):
+            for profile, mount, relative in (
+                (G2, None, False),
+                (FR7, Mount.CEILING, False),
+                (FR7, Mount.CEILING, True),
+            ):
+                with self.subTest(facade=facade, profile=profile.id, relative=relative):
+                    async with motion_session(facade, profile, mount) as (peer, camera):
+                        await self.check_bounds(peer, camera, relative)
 
 
 class MotionTests(unittest.TestCase):
@@ -61,27 +198,6 @@ class MotionTests(unittest.TestCase):
             self.assertEqual(
                 peer.writes, [SET_ZOOM, ZOOM, SET_FOCUS, wire("FocusPositionInquiry")]
             )
-
-    def test_invalid_requests_send_nothing(self):
-        with Peer() as peer, Camera.tcp(peer.address, profile=G2) as camera:
-            for submit in [
-                lambda: camera.zoom.set_position(16385),
-                lambda: camera.focus.set_position(-1),
-                lambda: camera.pan_tilt.absolute(0, 90, pan_speed=10, tilt_speed=5),
-                lambda: camera.pan_tilt.relative(0, 0, pan_speed=25, tilt_speed=5),
-                lambda: camera.presets.recall(128),
-                lambda: camera.zoom.stop(high_resolution=True),
-            ]:
-                with self.assertRaises(ViscaError):
-                    submit()
-            self.assertEqual(peer.writes, [])
-        with (
-            Peer(transport="udp") as peer,
-            Camera.udp(peer.address, profile=FR7, mount=Mount.CEILING) as camera,
-        ):
-            with self.assertRaises(ViscaError):
-                camera.pan_tilt.absolute(0, 20, pan_speed=10, tilt_speed=5)
-            self.assertEqual(peer.writes, [])
 
     def test_profile_verified_moves_and_stops(self):
         with Peer() as peer, Camera.tcp(peer.address, profile=G2) as camera:
@@ -178,6 +294,7 @@ class MotionTests(unittest.TestCase):
                 first.settled(timeout=1)
             self.assertEqual(superseded.exception.operation_id, first.id)
             self.assertEqual(superseded.exception.axes, Axes.ZOOM)
+            assert_round_trips(self, superseded.exception)
             # Samples are stable at 4096, away from the second target.
             evidence = second.settled(timeout=2)
             self.assertIsInstance(evidence, ObservedStable)
@@ -203,13 +320,14 @@ class MotionTests(unittest.TestCase):
             wait = worker.submit(move.settled, 3)
             peer.wait(2)
             sequence = int.from_bytes(peer.headers[1][4:])
-            with self.assertRaises(ConcurrentWaitError):
+            with self.assertRaises(ConcurrentWaitError) as concurrent:
                 move.applied(timeout=0)
             camera.zoom.stop().applied(timeout=1)
             peer.reply(ZOOM_DATA, sequence=sequence)
             with self.assertRaises(Superseded):
                 wait.result(timeout=BUDGET)
             self.assertEqual(peer.writes, [SET_ZOOM, ZOOM, ZOOM_STOP])
+            assert_round_trips(self, concurrent.exception)
 
     def test_partial_halt_and_live_receipt_at_close(self):
         def respond(frame):

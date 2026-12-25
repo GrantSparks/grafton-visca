@@ -29,6 +29,7 @@ LINUX_ONLY = {
     "python/examples/movement.py",
     "python/examples/multi_camera.py",
     "python/tests/contracts.py",
+    "python/tests/error_transport.py",
     "python/tests/interrupt.py",
     "python/tests/peer.py",
     "python/tests/shutdown.py",

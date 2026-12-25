@@ -66,6 +66,16 @@ def addressed(frame):
     return (bytes([0x80 + 16 * address, 0x50, address, 0, 0, 0, 0xFF]),)
 
 
+def assert_address_binding(test, one, two):
+    for name in ("target", "power", "pan_tilt", "zoom", "focus", "presets", "motion"):
+        with test.subTest(view=name):
+            original = getattr(one, name)
+            with test.assertRaises(AttributeError):
+                setattr(one, name, getattr(two, name))
+            test.assertIs(getattr(one, name), original)
+    test.assertEqual((one.target.camera_id, two.target.camera_id), (1, 2))
+
+
 class Transcript:
     def __init__(self):
         self.writes = []

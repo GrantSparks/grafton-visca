@@ -6,7 +6,6 @@ use super::{
 };
 use crate::{
     capabilities::{CapabilityDomain, CapabilityRange, PanTiltWireCodec, TypedSupportSurface},
-    profiles::CoordinateKind,
     TargetRegistration,
 };
 use schemars::{generate::SchemaSettings, JsonSchema};
@@ -134,15 +133,12 @@ pub(super) fn narrow(reg: &TargetRegistration, row: &Row, key: &str, mut shape: 
             if let Some(pt) = &c.pan_tilt {
                 match key {
                     "position" | "offset" => {
-                        let kind = if key == "offset" {
-                            CoordinateKind::Offset
+                        let ranges = if key == "offset" {
+                            reg.pan_tilt_offset_ranges_degrees()
                         } else {
-                            CoordinateKind::Position
+                            reg.pan_tilt_position_ranges_degrees()
                         };
-                        if let Ok([pan, tilt]) = reg
-                            .pan_tilt_coordinates()
-                            .and_then(|coords| coords.degree_ranges(kind))
-                        {
+                        if let Ok([pan, tilt]) = ranges {
                             shape["properties"]["pan"] = degrees(pan);
                             shape["properties"]["tilt"] = degrees(tilt);
                         }

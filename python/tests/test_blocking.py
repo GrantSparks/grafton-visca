@@ -4,7 +4,20 @@ import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
-from peer import BUDGET, FOCUS, FR7, G2, PAN, POWER, ZOOM, Peer, addressed, standard
+from error_transport import assert_round_trips
+from peer import (
+    BUDGET,
+    FOCUS,
+    FR7,
+    G2,
+    PAN,
+    POWER,
+    ZOOM,
+    Peer,
+    addressed,
+    assert_address_binding,
+    standard,
+)
 
 from grafton_visca import (
     RUST_BUILD,
@@ -96,6 +109,12 @@ class RegistryTests(unittest.TestCase):
             G2.zoom.direct = False
         with self.assertRaises(TypeError):
             G2.facts["capabilities"]["exposure"]["gain_range"]["max"] = 10
+        target = Target(1, dataclasses.replace(G2, facts={}))
+        self.assertIs(target.profile, G2)
+        with self.assertRaises(ValueError):
+            Target(1, dataclasses.replace(G2, model_name="different"))
+        with self.assertRaises(TypeError):
+            Target(True, G2)
 
 
 class BlockingTests(unittest.TestCase):
@@ -139,10 +158,13 @@ class BlockingTests(unittest.TestCase):
             targets = [Target(1, G2), Target(2, G2)]
             with SerialBus.open(peer.address, targets=targets) as bus:
                 one, two = bus.camera(1), bus.camera(2)
+                assert_address_binding(self, one, two)
                 self.assertEqual(two.zoom.position().code, 8192)
                 self.assertEqual(one.zoom.position().code, 4096)
                 with self.assertRaises(KeyError):
                     bus.camera(3)
+                one.close()
+                self.assertTrue(bus.closed)
             self.assertEqual(peer.writes, [b"\x82" + ZOOM[1:], ZOOM])
             with self.assertRaises(SessionClosed):
                 two.power.status()
@@ -214,4 +236,5 @@ class BlockingTests(unittest.TestCase):
             self.assertEqual(error.certainty, Certainty.FAILED_CONCLUSIVELY)
             self.assertEqual(error.recovery, Recovery.RESUBMIT)
             self.assertGreater(error.retry_after_seconds, 0)
+            assert_round_trips(self, error)
             self.assertEqual(peer.writes, [ZOOM])

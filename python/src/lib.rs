@@ -11,9 +11,10 @@ mod profiles;
 
 use pyo3::prelude::*;
 pyo3::create_exception!(
-    _native,
+    grafton_visca,
     ConcurrentWaitError,
-    pyo3::exceptions::PyRuntimeError
+    pyo3::exceptions::PyRuntimeError,
+    "An operation already has a waiter. Finish that wait or issue a separate STOP."
 );
 
 #[pymodule]

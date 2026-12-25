@@ -17,10 +17,10 @@ from ._drive import (
     _pan_tilt_args,
     _receive_one,
     _Reports,
-    _seconds,
     _zoom_args,
 )
 from ._errors import _call, _translate
+from ._inputs import _code, _move_args, _number
 from ._motion import CancellationOutcome, HaltReport, Settlement, _halt, _settlement
 from ._profiles import Mount, Profile
 from ._values import FocusPosition, PanTiltPosition, PowerStatus, ZoomPosition
@@ -72,8 +72,8 @@ class _Owner:
         self._loop = asyncio.get_running_loop()
         self._close_lock = asyncio.Lock()
         self._drives: set[asyncio.Future[None]] = set()
-        self.reports = _Reports(self.native)
-        self.closed = False
+        self.reports: _Reports = _Reports(self.native)
+        self.closed: bool = False
         self._finished = False
         self.close_error: BaseException | None = None
 
@@ -345,10 +345,7 @@ class AsyncPanTilt(_View):
             await _acall(
                 self._live.pan_tilt_move,
                 False,
-                pan_degrees,
-                tilt_degrees,
-                pan_speed,
-                tilt_speed,
+                *_move_args(pan_degrees, tilt_degrees, pan_speed, tilt_speed),
             ),
         )
 
@@ -366,10 +363,7 @@ class AsyncPanTilt(_View):
             await _acall(
                 self._live.pan_tilt_move,
                 True,
-                pan_degrees,
-                tilt_degrees,
-                pan_speed,
-                tilt_speed,
+                *_move_args(pan_degrees, tilt_degrees, pan_speed, tilt_speed),
             ),
         )
 
@@ -402,7 +396,8 @@ class AsyncZoom(_View):
     async def set_position(self, zoom_code: int) -> AsyncTargetedOperation:
         """Submit an exact lens register code within the profile limits."""
         return AsyncTargetedOperation(
-            self._owner, await _acall(self._live.set_zoom, zoom_code)
+            self._owner,
+            await _acall(self._live.set_zoom, _code(zoom_code, "zoom_code")),
         )
 
     async def drive_for(
@@ -434,7 +429,8 @@ class AsyncFocus(_View):
     async def set_position(self, focus_code: int) -> AsyncTargetedOperation:
         """Submit a direct focus register code."""
         return AsyncTargetedOperation(
-            self._owner, await _acall(self._live.set_focus, focus_code)
+            self._owner,
+            await _acall(self._live.set_focus, _code(focus_code, "focus_code")),
         )
 
     async def infinity(self) -> AsyncTargetedOperation:
@@ -451,7 +447,7 @@ class AsyncFocus(_View):
     async def push_auto_focus_for(self, *, duration: float) -> DriveReport:
         """Hold Push Auto Focus for a bounded duration in seconds, then release."""
         return await self._owner.drive(
-            _call(self._live.push_auto_focus, _seconds(duration))
+            _call(self._live.push_auto_focus, _number(duration, "duration"))
         )
 
     async def stop(self) -> AsyncAppliedOperation:
@@ -465,7 +461,7 @@ class AsyncPresets(_View):
     async def recall(self, number: int) -> AsyncTargetedOperation:
         """Recall a zero-based preset supported by this camera."""
         return AsyncTargetedOperation(
-            self._owner, await _acall(self._live.recall, number)
+            self._owner, await _acall(self._live.recall, _code(number, "number"))
         )
 
 
@@ -482,14 +478,49 @@ class AsyncCamera(_Session):
 
     def __init__(self, owner: _Owner, target: Target) -> None:
         super().__init__(owner)
-        self.target = target
+        self._target = target
         camera = _call(owner.native.camera, target.camera_id)
-        self.power = AsyncPower(owner, camera)
-        self.pan_tilt = AsyncPanTilt(owner, camera)
-        self.zoom = AsyncZoom(owner, camera)
-        self.focus = AsyncFocus(owner, camera)
-        self.presets = AsyncPresets(owner, camera)
-        self.motion = AsyncMotion(owner, camera)
+        self._power = AsyncPower(owner, camera)
+        self._pan_tilt = AsyncPanTilt(owner, camera)
+        self._zoom = AsyncZoom(owner, camera)
+        self._focus = AsyncFocus(owner, camera)
+        self._presets = AsyncPresets(owner, camera)
+        self._motion = AsyncMotion(owner, camera)
+
+    @property
+    def target(self) -> Target:
+        """Registered address, profile and installation for this camera."""
+        return self._target
+
+    @property
+    def power(self) -> AsyncPower:
+        """Read power status for this target."""
+        return self._power
+
+    @property
+    def pan_tilt(self) -> AsyncPanTilt:
+        """Control pan and tilt for this target."""
+        return self._pan_tilt
+
+    @property
+    def zoom(self) -> AsyncZoom:
+        """Control zoom for this target."""
+        return self._zoom
+
+    @property
+    def focus(self) -> AsyncFocus:
+        """Control focus for this target."""
+        return self._focus
+
+    @property
+    def presets(self) -> AsyncPresets:
+        """Recall stored positions for this target."""
+        return self._presets
+
+    @property
+    def motion(self) -> AsyncMotion:
+        """Issue an urgent all-axis halt for this target."""
+        return self._motion
 
     @classmethod
     def tcp(

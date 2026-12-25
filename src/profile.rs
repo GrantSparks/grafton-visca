@@ -527,7 +527,6 @@ impl TargetPanTiltCoordinates {
         })
     }
 
-    #[cfg(feature = "mcp")]
     pub(crate) fn degree_ranges(
         self,
         kind: CoordinateKind,

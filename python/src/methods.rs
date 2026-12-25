@@ -44,11 +44,11 @@ macro_rules! camera_methods {
             }
 
             fn pan_tilt_move<'py>(
-                &self, py: Python<'py>, relative: bool, pan: f32, tilt: f32,
+                &self, py: Python<'py>, relative: bool, pan: f64, tilt: f64,
                 pan_speed: i64, tilt_speed: i64,
             ) -> PyResult<Bound<'py, PyAny>> {
                 self.run(py, move |camera| $($task)* {
-                    let position = grafton_visca::types::PanTiltPosition::from_degrees(pan, tilt)?;
+                    let position = $crate::motion::position(camera.registration(), relative, pan, tilt)?;
                     let speed = $crate::motion::speed(pan_speed, tilt_speed)?;
                     if relative {
                         camera.pan_tilt().relative(position, speed) $($wait)* .map($targeted::from)

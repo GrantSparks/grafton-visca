@@ -1,8 +1,9 @@
 //! Typed inputs and evidence shared by the Python camera facades.
 
 use grafton_visca::{
+    config::TargetRegistration,
     operation::{HaltOutcome, HaltReport},
-    types::{PanSpeed, PanTiltSpeed, TiltSpeed},
+    types::{PanSpeed, PanTiltPosition, PanTiltSpeed, TiltSpeed},
     Error, Result,
 };
 use serde_json::{json, Value};
@@ -37,6 +38,35 @@ pub fn speed(pan: i64, tilt: i64) -> Result<PanTiltSpeed> {
         PanSpeed::new(code(pan, "pan_speed")?)?,
         TiltSpeed::new(code(tilt, "tilt_speed")?)?,
     ))
+}
+
+pub fn position(
+    target: &TargetRegistration,
+    relative: bool,
+    pan: f64,
+    tilt: f64,
+) -> Result<PanTiltPosition> {
+    // Compare the original Python floats before an out-of-range value can
+    // round onto a valid endpoint. Rust still validates the encoded request.
+    let ranges = if relative {
+        target.pan_tilt_offset_ranges_degrees()?
+    } else {
+        target.pan_tilt_position_ranges_degrees()?
+    };
+    for ((name, degrees), bounds) in [("pan_degrees", pan), ("tilt_degrees", tilt)]
+        .into_iter()
+        .zip(ranges)
+    {
+        let range = f64::from(*bounds.start())..=f64::from(*bounds.end());
+        if !range.contains(&degrees) {
+            return Err(Error::invalid_parameter(
+                name,
+                degrees.to_string(),
+                format!("expected a finite angle within {range:?} degrees"),
+            ));
+        }
+    }
+    PanTiltPosition::from_degrees(pan as f32, tilt as f32)
 }
 
 fn axis(outcome: &HaltOutcome) -> Value {

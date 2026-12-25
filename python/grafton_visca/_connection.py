@@ -20,8 +20,12 @@ class Target:
             raise TypeError("camera_id must be an integer")
         if self.mount is not None and not isinstance(self.mount, Mount):
             raise TypeError("mount must be a Mount")
-        if self.profile != Profile.get(self.profile.id):
+        registered = Profile.get(self.profile.id)
+        if self.profile != registered:
             raise ValueError("Use the registered camera profile")
+        # Equality omits the full facts mapping. Expose only the immutable
+        # facts resolved by the same registry the native session uses.
+        object.__setattr__(self, "profile", registered)
 
 
 def _target(profile: Profile, camera_id: int | None, mount: Mount | None) -> Target:
