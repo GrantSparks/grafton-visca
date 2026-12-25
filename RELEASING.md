@@ -79,6 +79,13 @@ The instructions below apply to the two Rust crates.
    restore an empty `Unreleased` heading. `validate-release.sh` requires an
    empty Unreleased section and the tag's dated heading first. Fold the notes
    from any unpublished dated section into Unreleased before the next cut.
+6. Align the [quick start](README.md#quick-start), the minimum version for
+   new APIs in the [usage guide](docs/usage_2_0.md) and the
+   [MCP install command](docs/mcp.md#install-the-server) with the version
+   being released. In the same commit as the dated heading, point the
+   README's new release link at that heading instead of `#unreleased`.
+   Switch pre-publication install wording to the published instructions
+   and keep links to historical changes intact.
 
 The public API job generates listings from the base and proposed source for
 `blocking`, `async`, `mcp`, `mcp-http` and `all-features`. Review the uploaded API diffs with
@@ -173,6 +180,19 @@ cargo +1.98.0 package -p grafton-visca-macros --locked --no-verify
 cargo +1.98.0 package -p grafton-visca-macros --list
 cargo +1.98.0 package -p grafton-visca --list
 ```
+
+Check both unpacked `.crate` archives outside the checkout. Resolve each
+relative Markdown link from the containing file and verify its destination
+and heading fragment inside the same archive. Check particularly that
+`CONTRIBUTING.md` links to the Python platform table on GitHub and that
+`python/` remains outside the Rust payload.
+
+Before publication, build the unpacked server with the same local macro
+override as `validate-release.sh --test-package` and the feature flags from
+the packaged MCP install command. Check `grafton-visca-mcp --version`, then
+run the [simulated walkthrough](docs/mcp.md#rehearse-without-hardware).
+Confirm both drive duration bounds in tool discovery and verify the recovery
+guidance against the FR7 halt and release tests.
 
 The main package cannot resolve its exact same-version macro dependency from a
 registry until the macro package is available there. Package and publish the
@@ -290,6 +310,9 @@ or package metadata must change, choose a new patch version, update both
 crates and the changelog, and run the release validation again. Never move a tag to bypass a
 failed validation gate.
 
-After successful publication, verify both package pages and generated docs,
-then create the repository release from the matching annotated tag. These are
+After successful publication, verify both package pages and generated docs.
+Run the [MCP registry install](docs/mcp.md#install-the-server) in a clean
+directory with an empty install root. Check that root's binary version and
+repeat the simulated walkthrough. Then create the repository release from
+the matching annotated tag. These are
 post-publication checks; this document does not claim that they have been run.

@@ -4,10 +4,11 @@
 //! serialized [`AsyncOwnerActor`](crate::runtime::owner::AsyncOwnerActor) and
 //! the transport moved into that actor. [`Camera`] values are inexpensive
 //! target views: cloning one only clones the owner handle and its immutable
-//! target/profile facts. Dropping a non-final handle leaves that shared owner
-//! running; dropping the final owner handle may release its actor and transport,
-//! but never emits a protocol STOP. [`Session::close`] is the deterministic
-//! release barrier.
+//! target/profile facts. Dropping an ordinary [`Operation`] detaches observation.
+//! Dropping the final owner handle starts shutdown, which expedites outstanding
+//! bounded drive cleanups. Use [`Session::close`] to wait for transport release
+//! and [`Session::take_drive_reports`] on a retained clone to check abandoned
+//! results.
 
 #![cfg(feature = "async")]
 

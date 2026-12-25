@@ -73,8 +73,10 @@
 //!
 //! An [`Error::ObservationTimeout`] ends the wait. The operation keeps running
 //! and the handle can wait again.
-//! Dropping the handle detaches observation. To end a continuous drive, send
-//! the axis’s STOP and wait for `applied()`. For a failed connection, use
+//! Dropping an ordinary operation detaches observation. For continuous motion,
+//! send the axis’s STOP and wait for `applied()`, or use a
+//! [bounded drive](https://github.com/GrantSparks/grafton-visca/blob/main/docs/usage_2_0.md#bounded-continuous-motion)
+//! to have the owner schedule the matching cleanup. For a failed connection, use
 //! [`Error::requires_new_session`] to decide when to reopen it and query the
 //! camera before restoring settings.
 //!

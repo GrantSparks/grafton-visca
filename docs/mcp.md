@@ -11,11 +11,15 @@ and keep an independent means of stopping the camera available.
 
 ## Install the server
 
-Install from crates.io with Rust 1.98 or later. This build supports stdio,
-loopback HTTP and the simulator used below.
+This guide describes `grafton-visca-mcp` 2.2.0. Use Rust 1.98 or later.
+To try the local checkout before publication, run the source commands in
+[Rehearse without hardware](#rehearse-without-hardware). Once 2.2.0 is
+available on crates.io, install the server with stdio, loopback HTTP and
+the simulator enabled.
 
 ```sh
-cargo install grafton-visca --version 2.1.0 --locked --no-default-features --features mcp-http,test-utils --bin grafton-visca-mcp
+cargo install grafton-visca --version 2.2.0 --locked --no-default-features --features mcp-http,test-utils --bin grafton-visca-mcp
+grafton-visca-mcp --version
 ```
 
 For a stdio server without HTTP or simulation, use `--features mcp`.
@@ -516,7 +520,7 @@ or closing a session alone gives no assurance of rest.
 
 ## Compatibility
 
-The 2.2.0 candidate keeps the 2.1 tool names and request shapes.
+Version 2.2.0 keeps the 2.1 tool names and request shapes.
 The shared owner enforces the same 1 through 10000 ms drive range.
 The output schema now includes that upper bound. For FR7 Push AF, wait
 for release or confirm an explicit release before starting another hold
@@ -526,9 +530,9 @@ The optional MCP features are a backward-compatible addition in 2.1.0
 under [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Existing applications can keep
 the default blocking build, async signatures and Rust 1.98.
-The shared motion owner treats Sony push autofocus release as a focus
-STOP. A halt can now release a held button on either native facade as
-well as MCP. Release uses the reserved STOP path and standard retry policy.
+On both Rust facades and MCP, the shared owner tracks Sony Push AF
+release independently of manual focus STOP. A halt can send both together,
+each with its own urgent slot and result.
 
 The Rust contract includes `grafton_visca::mcp`, its feature flags, and
 the `rmcp` and Tokio types in public signatures. An incompatible SDK

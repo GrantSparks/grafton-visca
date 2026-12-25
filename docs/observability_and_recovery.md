@@ -127,11 +127,20 @@ a stream / strict-opt-in session poison that wins the source ordering, is
 returned unchanged. A panic during transport destruction makes every closer
 observe `Error::OwnerTerminated` unless an earlier terminal failure already
 determined the result. An immediate error while sending `close()`'s signal is
-also preserved. Dropping a non-final view or calling `shutdown()` alone is not
-a transport-release barrier. Dropping the final async `Session`/camera-view
-owner handle may release the actor and transport, but provides no completion
-barrier and does not issue a protocol STOP; use `close()` when release must be
-observed before reopening an endpoint.
+also preserved.
+
+On either facade, dropping an ordinary `Operation` detaches observation.
+Dropping the last owner handle initiates shutdown, as does `shutdown()`.
+Neither waits for transport release. Orderly shutdown expedites any
+outstanding [bounded drive](usage_2_0.md#bounded-continuous-motion) cleanups.
+Dropping a `PendingDrive` or the async `drive_for` future requests
+withdrawal before admission or early matching STOP or release afterwards.
+The owner keeps the original deadline even if the observer stops polling.
+
+Close a session clone to wait for transport release. Keep the original
+to drain `session.take_drive_reports()` after close, including on error.
+Match `cleanup` to the planned action and inspect the actual `halt` outcome.
+A successful close alone establishes neither STOP success nor physical rest.
 
 On either facade, `shutdown()`/`close()` called on a session the *engine* has
 already terminated — a deadline expiry, the strict `strict_unconfirmed_poison`
@@ -702,8 +711,8 @@ values from the poisoned owner.
 
 ## Memory bounds
 
-The current owner policy is intentionally explicit. The first seven rows are
-fixed; the remaining four are caller-tunable bounds:
+The first seven bounds are fixed. The remaining limits follow the session
+configuration and registered profiles.
 
 | Resource | Bound | Caller-tunable |
 | --- | ---: | --- |
