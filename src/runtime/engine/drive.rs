@@ -1,6 +1,6 @@
 //! Wire evidence used to select the matching STOP for continuous zoom and focus drives.
 
-use super::{RequestId, TransmissionId};
+use super::{EncodedMessage, RequestId, TransmissionId};
 use crate::{
     command::semantics::{BuiltinCommand, StopCommand},
     AffectedAxes,
@@ -24,10 +24,59 @@ pub(super) struct DriveHistory {
     // slots. Its evidence retires on ACK, backoff or terminal completion.
     active: [Option<(RequestId, DriveWrite)>; crate::CommandSocketCount::MAX.value() as usize],
     retired: [Option<DriveWrite>; 2],
+    // A button remains down even if a later manual drive changes the
+    // encoding selected by stop_all. Reserve it before the first write.
+    push_af: Option<Press>,
+}
+
+#[derive(Debug)]
+struct Press {
+    id: RequestId,
+    written: Option<TransmissionId>,
+}
+
+impl EncodedMessage {
+    pub(crate) fn is_push_af_release(&self) -> bool {
+        self.as_bytes().get(1..).is_some_and(|body| {
+            BuiltinCommand::PushAfRelease
+                .packet()
+                .is_some_and(|pattern| pattern.matches_bytes(body))
+        })
+    }
 }
 
 impl DriveHistory {
+    pub(super) fn reserve_press(&mut self, id: RequestId) -> crate::Result<()> {
+        if self.push_af.is_some() {
+            return Err(crate::Error::InvalidRequest {
+                reason: "Push AF is already reserved or its release is unconfirmed".into(),
+            });
+        }
+        self.push_af = Some(Press { id, written: None });
+        Ok(())
+    }
+
+    pub(super) fn finish_press(&mut self, id: RequestId, possible: bool) {
+        if !possible && self.push_af.as_ref().is_some_and(|press| press.id == id) {
+            self.push_af = None;
+        }
+    }
+
+    pub(super) fn released(&mut self, release: TransmissionId) {
+        if self
+            .push_af
+            .as_ref()
+            .and_then(|press| press.written)
+            .is_some_and(|down| down < release)
+        {
+            self.push_af = None;
+        }
+    }
+
     pub(super) fn record(&mut self, id: RequestId, write: DriveWrite) {
+        if let Some(press) = self.push_af.as_mut().filter(|press| press.id == id) {
+            press.written = Some(write.transmission);
+        }
         let slot = self.active.iter_mut().find(|slot| slot.is_none());
         debug_assert!(slot.is_some(), "a drive uses an available command socket");
         if let Some(slot) = slot {
@@ -57,11 +106,13 @@ impl DriveHistory {
             .chain(self.retired.into_iter().flatten())
             .filter(|write| write.family.axis() == axis)
             .max_by_key(|write| write.transmission)
-            .is_some_and(|write| {
-                matches!(
-                    write.family,
-                    DriveFamily::HighResolution | DriveFamily::PushAf
-                )
+            .is_some_and(|write| match write.family {
+                DriveFamily::HighResolution => true,
+                DriveFamily::PushAf => {
+                    self.push_af.as_ref().and_then(|press| press.written)
+                        == Some(write.transmission)
+                }
+                DriveFamily::Focus | DriveFamily::Zoom => false,
             })
     }
 }

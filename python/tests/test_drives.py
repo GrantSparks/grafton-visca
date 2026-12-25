@@ -3,11 +3,14 @@
 import asyncio
 import math
 import runpy
+import subprocess
 import sys
+import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 from peer import (
     ACK,
@@ -27,6 +30,7 @@ from peer import (
 
 from grafton_visca import (
     AsyncCamera,
+    AsyncSerialBus,
     Axes,
     Camera,
     Certainty,
@@ -35,10 +39,14 @@ from grafton_visca import (
     DriveStopReason,
     FocusDirection,
     HaltStatus,
+    LoopMismatch,
     PanTiltDirection,
     QueueFull,
+    Target,
     ViscaError,
     ZoomDirection,
+    _async,
+    _drive,
 )
 
 EXAMPLE = runpy.run_path(str(Path(__file__).resolve().parents[1] / "examples/drive.py"))
@@ -101,6 +109,58 @@ class RecorderTests(unittest.TestCase):
 
 
 class DriveTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux", "disposable SIGINT probe")
+    def test_interrupt_preserves_failed_stop(self):
+        # The watchdog expires before the drive's original deadline.
+        probe = Path(__file__).with_name("interrupt.py")
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", str(probe)],
+            timeout=8,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_close_waits_for_failed_conversion_after_stop(self):
+        for reject in (False, True):
+            decoding = threading.Event()
+            decode = _drive._report
+
+            def convert(raw):
+                if not decoding.is_set():
+                    decoding.set()
+                    self.assertTrue(peer.disconnected.wait(BUDGET))
+                    raise ValueError("conversion")
+                return decode(raw)
+
+            def respond(frame):
+                return (REJECT,) if reject and frame == ZOOM_STOP else standard(frame)
+
+            with (
+                Peer(respond) as peer,
+                Camera.tcp(peer.address, profile=G2) as camera,
+                ThreadPoolExecutor(1) as worker,
+                patch.object(_drive, "_report", convert),
+            ):
+                task = worker.submit(
+                    camera.zoom.drive_for, ZoomDirection.IN, duration=0.15
+                )
+                self.assertTrue(decoding.wait(BUDGET))
+                if reject:
+                    with self.assertRaises(DriveError):
+                        camera.close()
+                else:
+                    camera.close()
+                    self.assertIsNone(camera.close_error)
+                with self.assertRaisesRegex(ValueError, "conversion"):
+                    task.result(timeout=BUDGET)
+                (report,) = camera.take_drive_reports()
+                self.assertEqual(report.stop_applied, not reject)
+                if reject:
+                    self.assertIs(camera.close_error.report, report)
+                self.assertEqual(camera.take_drive_reports(), ())
+                self.assertEqual(peer.writes, [TELE, ZOOM_STOP])
+
     def test_limits_before_rounding_and_no_unbounded_methods(self):
         with Peer() as peer, Camera.tcp(peer.address, profile=G2) as camera:
             for invalid in (
@@ -235,6 +295,121 @@ class DriveTests(unittest.TestCase):
 
 
 class AsyncDriveTests(unittest.IsolatedAsyncioTestCase):
+    async def cancel_at_delivery(self, camera):
+        # Register ahead of shield's wakeup. The real native future has
+        # completed, but the Python waiter cannot yet have observed it.
+        wait = _async._Handoff.wait
+
+        def intercept(handoff, pending, abandon=None):
+            consumer = asyncio.current_task()
+            pending.add_done_callback(lambda _: consumer.cancel())
+            return wait(handoff, pending, abandon)
+
+        with patch.object(_async._Handoff, "wait", intercept):
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.create_task(
+                    camera.zoom.drive_for(ZoomDirection.IN, duration=0.15)
+                )
+
+    @staticmethod
+    async def foreign_drain(session):
+        async def take():
+            return session.take_drive_reports()
+
+        return await asyncio.to_thread(asyncio.run, take())
+
+    async def test_mixed_cancellations_share_slots_until_drain(self):
+        with Peer() as peer:
+            async with AsyncCamera.tcp(
+                peer.address, profile=G2, admission_capacity=1
+            ) as camera:
+                for i in range(2):
+                    early = asyncio.create_task(
+                        camera.zoom.drive_for(ZoomDirection.IN, duration=10)
+                    )
+                    await asyncio.to_thread(peer.wait, 4 * i + 1)
+                    early.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await early
+                    await asyncio.to_thread(peer.wait, 4 * i + 2)
+                    await self.cancel_at_delivery(camera)
+                with self.assertRaises(QueueFull) as full:
+                    await camera.zoom.drive_for(ZoomDirection.IN, duration=0.15)
+                self.assertEqual(full.exception.failure.capacity, 4)
+                self.assertEqual(peer.writes, [TELE, ZOOM_STOP] * 4)
+                await (await camera.zoom.stop()).applied()
+                with patch.object(_drive, "_report", side_effect=ValueError("decode")):
+                    with self.assertRaisesRegex(ValueError, "decode"):
+                        camera.take_drive_reports()
+                with self.assertRaises(QueueFull):
+                    await camera.zoom.drive_for(ZoomDirection.IN, duration=0.15)
+                reports = camera.take_drive_reports()
+                self.assertEqual(len({r.id for r in reports}), 4)
+                self.assertTrue(all(r.stop_applied for r in reports))
+                self.assertCountEqual(
+                    [r.stop_reason for r in reports],
+                    [DriveStopReason.ABANDONED, DriveStopReason.EXPIRED] * 2,
+                )
+                observed = await camera.zoom.drive_for(ZoomDirection.OUT, duration=0.15)
+                observed.raise_for_failure()
+                self.assertEqual(camera.take_drive_reports(), ())
+            self.assertEqual(peer.writes[8:], [ZOOM_STOP, WIDE, ZOOM_STOP])
+
+    @unittest.skipUnless(sys.platform == "linux", "addressed PTY")
+    async def test_shared_bus_preserves_distinct_failures_and_primary(self):
+        def respond(frame):
+            source = bytes([0x80 + (frame[0] & 7) * 16])
+            replies = (REJECT,) if frame[1:] == ZOOM_STOP[1:] else standard(frame)
+            return tuple(source + reply[1:] for reply in replies)
+
+        with Peer(respond, transport="serial") as peer:
+            with self.assertRaisesRegex(ValueError, "primary") as primary:
+                async with AsyncSerialBus.open(
+                    peer.address, targets=[Target(1, G2), Target(2, G2)]
+                ) as bus:
+                    one, two = bus.camera(1), bus.camera(2)
+                    for camera in (one, two):
+                        await self.cancel_at_delivery(camera)
+                    for view in (bus, one):
+                        with self.assertRaises(LoopMismatch):
+                            await self.foreign_drain(view)
+                    raise ValueError("primary")
+            self.assertIn("ExceptionGroup", primary.exception.__notes__[0])
+            self.assertIsInstance(bus.close_error, ExceptionGroup)
+            errors = bus.close_error.exceptions
+            self.assertTrue(all(isinstance(exc, DriveError) for exc in errors))
+            reports = await self.foreign_drain(two)
+            self.assertEqual(tuple(exc.report for exc in errors), reports)
+            self.assertEqual({r.target for r in reports}, {1, 2})
+            self.assertEqual(len({r.id for r in reports}), 2)
+            self.assertEqual(bus.take_drive_reports(), ())
+            self.assertEqual(
+                peer.writes,
+                [TELE, ZOOM_STOP, b"\x82" + TELE[1:], b"\x82" + ZOOM_STOP[1:]],
+            )
+
+    async def test_focus_position_cannot_release_push_auto_focus(self):
+        with Peer(transport="udp") as peer:
+            async with AsyncCamera.udp(peer.address, profile=FR7) as camera:
+                hold = asyncio.create_task(
+                    camera.focus.push_auto_focus_for(duration=0.5)
+                )
+                await asyncio.to_thread(peer.wait, 1)
+                move = await camera.focus.set_position(4096)
+                await move.applied(timeout=1)
+                report = await hold
+            self.assertEqual(
+                peer.writes,
+                [
+                    bytes.fromhex("81 01 7e 04 58 01 ff"),
+                    bytes.fromhex("81 01 04 48 01 00 00 00 ff"),
+                    bytes.fromhex("81 01 7e 04 58 00 ff"),
+                ],
+            )
+            report.raise_for_failure()
+            self.assertEqual(report.stop_reason, DriveStopReason.EXPIRED)
+            self.assertEqual(report.halt.focus.status, HaltStatus.APPLIED)
+
     async def test_cancel_before_submission_then_after_wire_write(self):
         with Peer() as peer:
             async with AsyncCamera.tcp(peer.address, profile=G2) as camera:
@@ -325,6 +500,8 @@ class AsyncDriveTests(unittest.IsolatedAsyncioTestCase):
             closing.cancel()
             await asyncio.sleep(0)
             self.assertFalse(closing.done())
+            with self.assertRaises(LoopMismatch):
+                await self.foreign_drain(camera)
             peer.reply(ACK2)
             peer.reply(COMPLETE2)
             with self.assertRaises(asyncio.CancelledError):
@@ -334,28 +511,28 @@ class AsyncDriveTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(peer.writes, [TELE, ZOOM_STOP])
 
     async def test_cancellation_between_native_delivery_and_loop_resumption(self):
-        # Hold the loop across both writes. Cancel before it can deliver
-        # the failed STOP report to Python's original awaiting task.
         def respond(frame):
             return (REJECT,) if frame == ZOOM_STOP else standard(frame)
 
         with Peer(respond) as peer:
-            with self.assertRaises(DriveError) as close:
-                async with AsyncCamera.tcp(peer.address, profile=G2) as camera:
-                    task = asyncio.create_task(
-                        camera.zoom.drive_for(ZoomDirection.IN, duration=0.18)
-                    )
-                    await asyncio.to_thread(peer.wait, 1)
-                    peer.wait(2)
-                    time.sleep(0.05)
-                    task.cancel()
-                    with self.assertRaises(asyncio.CancelledError):
-                        await task
-            (report,) = camera.take_drive_reports()
-            self.assertIs(close.exception.report, report)
-            self.assertEqual(report.stop_reason, DriveStopReason.EXPIRED)
-            self.assertEqual(report.halt.zoom.status, HaltStatus.FAILED)
-            self.assertEqual(peer.writes, [TELE, ZOOM_STOP])
+            with self.assertRaises(ExceptionGroup) as close:
+                async with AsyncCamera.tcp(
+                    peer.address, profile=G2, admission_capacity=1
+                ) as camera:
+                    for _ in range(4):
+                        await self.cancel_at_delivery(camera)
+                    with self.assertRaises(QueueFull):
+                        await camera.zoom.drive_for(ZoomDirection.IN, duration=0.15)
+                    with self.assertRaises(LoopMismatch):
+                        await self.foreign_drain(camera)
+            reports = camera.take_drive_reports()
+            self.assertEqual(len({r.id for r in reports}), 4)
+            for error, report in zip(close.exception.exceptions, reports, strict=True):
+                self.assertIs(error.report, report)
+                self.assertEqual(report.stop_reason, DriveStopReason.EXPIRED)
+                self.assertEqual(report.halt.zoom.status, HaltStatus.FAILED)
+            self.assertEqual(camera.take_drive_reports(), ())
+            self.assertEqual(peer.writes, [TELE, ZOOM_STOP] * 4)
 
     async def test_uncertain_rejected_and_applied_replacements(self):
         for mode in ("ack", "rejected", "applied"):

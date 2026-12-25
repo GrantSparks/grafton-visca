@@ -1631,6 +1631,9 @@ trait EngineMethods: EngineAccess {
         let Some(id) = self.allocate_request_id() else {
             return Err(Error::RuntimeIdentityExhausted);
         };
+        if request.wire().drive_family() == Some(DriveFamily::PushAf) {
+            self.targets[context.target].drive.reserve_press(id)?;
+        }
         self.entries.admit(id, request, now);
         Ok(id)
     }
@@ -5092,6 +5095,22 @@ trait EngineMethods: EngineAccess {
         let possible = entry.current_attempt_may_have_effect(evidence);
         self.targets[target].drive.retire(id, possible);
         self.motion_writes.end_attempt(id, possible);
+        if entry.request.wire().drive_family() == Some(DriveFamily::PushAf) {
+            self.targets[target]
+                .drive
+                .finish_press(id, entry.may_have_effect(evidence));
+        } else if entry.request.is_stop()
+            && matches!(outcome, RuntimeOutcome::Command(CommandOutcome::Applied))
+            && entry.request.wire().is_push_af_release()
+        {
+            if let Some(sent) = self
+                .motion_writes
+                .latest(id)
+                .map(|write| write.transmission)
+            {
+                self.targets[target].drive.released(sent);
+            }
+        }
         if self.targets[target]
             .pan_tilt_drive_cancel_interval(context)
             .is_some()

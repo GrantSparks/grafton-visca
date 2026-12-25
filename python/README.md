@@ -210,13 +210,29 @@ no uncertain replacement. Catch `DriveError` to inspect its `report`.
   is absent and the replacement may still be moving. An ACK alone keeps
   the previous STOP due. If `replacement_unconfirmed` is true, a later
   movement may have taken effect. Check the camera independently.
-- Await a drive directly. Cancelling it requests withdrawal before admission
-  or expedited STOP afterwards. The caller still receives
-  `asyncio.CancelledError`. The session retains the result even when
-  cancellation raced a completed reply. `camera.take_drive_reports()`
-  drains completed abandoned reports for **all** addresses. Call it after
-  `await camera.aclose()` to include outstanding cleanup. Drain regularly
-  during a long session to release the owner's bounded report slots.
+- An FR7 Push AF hold is independent of lens movement. A preset recall,
+  focus move or manual STOP leaves the button release due. A manual
+  drive retains its own STOP. Only a confirmed release, including one
+  selected by `motion.stop_all()`, can supersede the hold. A second press
+  on this target fails admission until release is confirmed. If release
+  fails, check the camera before attempting recovery.
+- Await an async drive directly. Cancellation requests withdrawal before
+  admission or expedited STOP afterwards and preserves `asyncio.CancelledError`.
+  A blocking drive checks for Python signals during the wait. On the main
+  thread Ctrl-C raises `KeyboardInterrupt` and requests the same cleanup.
+  A blocked interpreter or a signal handler that delays or suppresses the
+  exception can delay interruption. The owner keeps the original deadline.
+- Each drive reserves a result slot before submission. A successful handoff
+  releases it. Interruption, cancellation or failed conversion leaves each
+  completed report in the session, even if STOP had already finished.
+  Drain regularly with `camera.take_drive_reports()` to free these slots for
+  **all** addresses. The limit is the session's ordinary capacity plus its
+  urgent reserves. At the limit, new bounded drives raise `QueueFull`
+  before movement. Urgent STOP and close remain available.
+- A live async session accepts drains only on its owning loop, including
+  while closing. After `close()` or `await camera.aclose()` finishes,
+  drain from any thread to include outstanding cleanup. A report can be
+  drained only once.
 - Context exit waits for outstanding STOPs. An undrained failed STOP
   raises `DriveError` on close. Multiple failures form an exception group.
   If the context body already failed, its exception stays primary with

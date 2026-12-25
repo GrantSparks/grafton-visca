@@ -185,12 +185,86 @@ macro_rules! camera_facade {
                 self.owner.take_drive_reports()
             }
 
+            /// Claims abandoned reports without releasing their session slots.
+            ///
+            /// Use when delivery can fail. Dropping a claim without taking
+            /// its report returns it to this same queue. For direct consumption
+            /// use [`Self::take_drive_reports`].
+            ///
+            /// ```rust,no_run
+            /// # #[cfg(feature = "blocking")]
+            /// # use grafton_visca::blocking::Session;
+            /// # #[cfg(not(feature = "blocking"))]
+            /// # use grafton_visca::r#async::Session;
+            /// use grafton_visca::operation::DriveReport;
+            ///
+            /// fn deliver(session: &Session, send: impl Fn(&DriveReport) -> bool) {
+            ///     for mut claim in session.claim_drive_reports() {
+            ///         if claim.report().is_some_and(&send) {
+            ///             let _ = claim.take();
+            ///         }
+            ///     }
+            /// }
+            /// ```
+            #[must_use]
+            pub fn claim_drive_reports(&self) -> Vec<crate::operation::DriveDelivery> {
+                self.owner.claim_drive_reports()
+            }
+
             /// Returns a scalar snapshot of the owner without cloning diagnostics.
             ///
             /// After normal conclusion, returns the retained terminal snapshot. An
             /// owner that unwinds before conclusion reports `OwnerTerminated`.
             pub $($async)* fn metrics(&self) -> Result<MetricsSnapshot $($error)*> {
                 self.owner.metrics() $($await)*
+            }
+        }
+
+        /// A scoped observer of one bounded drive, including admission.
+        ///
+        /// Dropping it withdraws a queued drive or expedites an admitted
+        /// drive's matching STOP. The owner keeps the original deadline
+        /// and records abandoned results for [`Session::take_drive_reports`].
+        /// See [`Camera::start_drive_for`] for an example.
+        #[must_use = "wait for the drive or drop to request early cleanup"]
+        pub struct PendingDrive<'a> {
+            owner: &'a $owner,
+            claim: Option<crate::runtime::owner::drives::DriveClaim<'a>>,
+            admission: crate::runtime::owner::drives::DriveAdmission,
+        }
+
+        impl std::fmt::Debug for PendingDrive<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.debug_struct("PendingDrive")
+                    .field("completed", &self.claim.is_none())
+                    .finish_non_exhaustive()
+            }
+        }
+
+        impl PendingDrive<'_> {
+            /// Waits for the report, with an optional observation timeout.
+            ///
+            /// `Ok(None)` leaves the drive live. Wait again or drop this
+            /// observer to request cleanup. A report or admission failure
+            /// ends observation. Take the report from the delivery only
+            /// after it reaches its intended recipient.
+            pub $($async)* fn wait(
+                &mut self,
+                timeout: Option<std::time::Duration>,
+            ) -> Result<Option<crate::operation::DriveDelivery> $($error)*> {
+                if self.claim.is_none() {
+                    return Err(crate::Error::InvalidRequest {
+                        reason: "Drive observation already completed".into(),
+                    });
+                }
+                let deadline = timeout.map(|budget| self.owner.deadline_after(budget)).transpose()?;
+                let result = self.owner.observe_drive(&mut self.admission, deadline) $($await)*;
+                if !matches!(result, Ok(None)) {
+                    if let Some(claim) = self.claim.take() {
+                        claim.complete();
+                    }
+                }
+                result
             }
         }
 
@@ -308,7 +382,9 @@ macro_rules! camera_facade {
             /// Dropping the async future withdraws pending work or expedites
             /// cleanup after admission. The session retains abandoned reports
             /// for [`Session::take_drive_reports`]. A later confirmed movement
-            /// can supersede the drive. An ACK alone cannot retire its STOP.
+            /// can supersede a movement. Only confirmed release can supersede
+            /// a Push AF hold. Another press on the same target is refused
+            /// until release is confirmed. An ACK alone cannot retire a STOP.
             ///
             /// # Safety
             ///
@@ -325,6 +401,54 @@ macro_rules! camera_facade {
             where
                 D: crate::request::DriveCommand<P>,
             {
+                self.start_drive_for(drive, duration)?
+                    .wait(None) $($await)* ?
+                    .ok_or(crate::Error::OwnerTerminated)?
+                    .receive()
+            }
+
+            /// Queues a bounded drive immediately and returns its observer.
+            ///
+            /// Use [`Self::drive_for`] for ordinary calls. This variant
+            /// lets an adapter check for interruption during a wait and
+            /// acknowledge delivery separately from conversion. On both
+            /// facades the drive may start before the first wait.
+            ///
+            /// ```rust,no_run
+            /// use grafton_visca::{command::zoom, operation::DriveReport, Result};
+            /// use std::time::Duration;
+            ///
+            /// # #[cfg(feature = "blocking")]
+            /// fn observe(camera: &grafton_visca::blocking::Camera,
+            ///            interrupted: impl Fn() -> bool) -> Result<Option<DriveReport>> {
+            ///     let mut drive = camera.start_drive_for(&zoom::Tele, Duration::from_secs(1))?;
+            ///     while !interrupted() {
+            ///         if let Some(mut delivery) = drive.wait(Some(Duration::from_millis(50)))? {
+            ///             return Ok(delivery.take());
+            ///         }
+            ///     }
+            ///     Ok(None)
+            /// }
+            ///
+            /// # #[cfg(feature = "async")]
+            /// async fn observe_async(camera: &grafton_visca::r#async::Camera) -> Result<Option<DriveReport>> {
+            ///     let mut drive = camera.start_drive_for(&zoom::Tele, Duration::from_secs(1))?;
+            ///     Ok(drive.wait(None).await?.and_then(|mut delivery| delivery.take()))
+            /// }
+            /// ```
+            ///
+            /// # Safety
+            ///
+            /// Keep the motion area clear. The same timing and physical
+            /// limitations as [`Self::drive_for`] apply.
+            pub fn start_drive_for<D>(
+                &self,
+                drive: &D,
+                duration: std::time::Duration,
+            ) -> Result<PendingDrive<'_> $($error)*>
+            where
+                D: crate::request::DriveCommand<P>,
+            {
                 let stop = D::LEDGER_ROW.drive_stop().ok_or(crate::Error::FeatureNotSupported {
                     feature: "matching drive STOP",
                 })?;
@@ -334,9 +458,7 @@ macro_rules! camera_facade {
                 )?;
                 let halt = crate::prepared::prepare_drive_halt(self.core.registration(), tuning, stop)?;
                 let (claim, admission) = self.core.owner.begin_drive(prepared, halt, duration)?;
-                let report = self.core.owner.observe_drive(admission) $($await)*;
-                claim.complete();
-                report
+                Ok(PendingDrive { owner: &self.core.owner, claim: Some(claim), admission })
             }
 
             /// Submits a typed operation and returns its owner-backed handle once the

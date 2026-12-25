@@ -19,14 +19,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   loop. Cancelling an ordinary observation leaves its native receipt available
   for another wait or a protocol cancellation request (#1167).
 - Bounded Python pan/tilt, zoom and focus drives use the Rust owner's
-  monotonic deadline and matching STOP. Abandoned reports and deferred
-  cleanup errors remain available through session close (#1168).
+  monotonic deadline and matching STOP. Blocking interruptions and async
+  cancellation preserve abandoned reports and cleanup failures through
+  session close. Each retained report occupies a bounded session slot
+  until drained (#1168, #1170, #1171).
 - Blocking and async cameras now accept typed, bounded movements through
   `Camera::drive_for`. The session owner schedules the matching STOP or
   release, including on caller loss and orderly shutdown. Inspect separate
   movement and STOP evidence in `operation::DriveReport`. Recover abandoned
   reports with `Session::take_drive_reports`. MCP uses the same owner and
   duration limits. Ordinary operation handles still detach on drop (#1164).
+- Rust adapters can use `Camera::start_drive_for`, `PendingDrive::wait`
+  and `Session::claim_drive_reports` to keep results reserved during
+  interruptible waits and fallible delivery (#1170, #1171).
+- FR7 Push AF holds retain their own release through focus movement and
+  preset recall. The owner rejects another press on the same camera until
+  release is confirmed (#1169).
 
 ### Changed
 

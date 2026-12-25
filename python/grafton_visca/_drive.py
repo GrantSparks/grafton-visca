@@ -122,34 +122,45 @@ def _report(raw: str) -> DriveReport:
     )
 
 
+def _receive(transfer: _native.DriveTransfer) -> tuple[DriveReport, ...]:
+    # A future or traceback can keep the native object alive after a failed
+    # handoff. Explicitly return every unacknowledged slot before close.
+    try:
+        reports = tuple(map(_report, transfer.reports()))
+        transfer.accept()
+        return reports
+    except BaseException:
+        transfer.abandon()
+        raise
+
+
+def _receive_one(transfer: _native.DriveTransfer) -> DriveReport:
+    (report,) = _receive(transfer)
+    return report
+
+
 class _Reports:
-    """One shared drain for abandoned reports, also available after close."""
+    """The native queue is the only live store. Cache one final snapshot on close."""
 
     def __init__(self, native: _native.Session | _native.AsyncSession) -> None:
         self._native = native
         self._lock = Lock()
-        self._retained: list[DriveReport] = []
-
-    def retain(self, report: DriveReport) -> None:
-        with self._lock:
-            self._retained.append(report)
-
-    def _collect(self) -> None:
-        self._retained.extend(map(_report, self._native.take_drive_reports()))
+        self._closed: tuple[DriveReport, ...] | None = None
 
     def take(self) -> tuple[DriveReport, ...]:
         with self._lock:
-            self._collect()
-            reports, self._retained = self._retained, []
-        return tuple(reports)
+            if self._closed is None:
+                return _receive(self._native.claim_drive_reports())
+            reports, self._closed = self._closed, ()
+            return reports
 
     def check_close(self, failure: BaseException | None) -> None:
         # Keep reports readable even after an exceptional close. A confirmed
         # replacement or an unsent drive has no outstanding STOP to confirm.
         errors = [failure] if failure is not None else []
         with self._lock:
-            self._collect()
-            for report in self._retained:
+            self._closed = _receive(self._native.claim_drive_reports())
+            for report in self._closed:
                 if report.replacement_unconfirmed or (
                     report.stop_reason
                     not in (DriveStopReason.SUPERSEDED, DriveStopReason.NOT_STARTED)

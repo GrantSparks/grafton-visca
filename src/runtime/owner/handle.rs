@@ -232,13 +232,36 @@ macro_rules! owner_handle_methods {
                 self.core.begin_drive(prepared, halt, duration, self.now())
             }
 
+            $($async)* fn drive_reply<T: Send>(
+                &self,
+                reply: &flume::Receiver<T>,
+                deadline: Option<std::time::Instant>,
+            ) -> Result<Option<T>, crate::Error> {
+                match deadline {
+                    Some(until) => self.boundary_reply_until(reply, until) $($await)* .transpose(),
+                    None => self.boundary_reply(reply) $($await)* .map(Some),
+                }
+            }
+
+            // Keep the admission reply across bounded waits. Both phases
+            // spend the same observation budget on the owner's clock.
             pub(crate) $($async)* fn observe_drive(
                 &self,
-                admission: super::drives::DriveAdmission,
-            ) -> Result<crate::operation::DriveReport, crate::Error> {
-                let (_completion, reply) = admission.queued;
-                self.boundary_reply(&reply) $($await)* ??;
-                self.boundary_reply(&admission.end) $($await)* ?.receive()
+                admission: &mut super::drives::DriveAdmission,
+                deadline: Option<std::time::Instant>,
+            ) -> Result<Option<crate::operation::DriveDelivery>, crate::Error> {
+                if !admission.admitted {
+                    let Some(verdict) = self.drive_reply(&admission.queued.1, deadline) $($await)* ? else {
+                        return Ok(None);
+                    };
+                    verdict?;
+                    admission.admitted = true;
+                }
+                self.drive_reply(&admission.end, deadline) $($await)*
+            }
+
+            pub(crate) fn claim_drive_reports(&self) -> Vec<crate::operation::DriveDelivery> {
+                self.core.drive_reports.claim()
             }
 
             pub(crate) fn take_drive_reports(&self) -> Vec<crate::operation::DriveReport> {

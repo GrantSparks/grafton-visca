@@ -552,7 +552,14 @@ press. See the [blocking](../examples/operation_handles.rs) and
   `Superseded` and `NotStarted` have no halt report. An ACK alone cannot
   retire a STOP. If `replacement_unconfirmed` is true, check the camera
   before continuing. The STOP may have interrupted another move.
-- Dropping the async future before admission withdraws the drive. Afterwards
+- The FR7 Push AF button has its own release obligation. A focus position,
+  preset recall, manual drive or ordinary focus STOP leaves the hold armed.
+  A manual drive retains its own STOP. Only an applied button release,
+  including one selected by `stop_all()`, can supersede the hold. A second
+  press on the same target fails admission until release is confirmed.
+  After a failed release, check the camera and use
+  `focus().push_auto_focus_release()` to retry it explicitly.
+- Dropping the async `drive_for` future before admission withdraws the drive. Afterwards
   it requests an expedited STOP. A running session owner can make progress
   even if the caller never polls again. Use `session.take_drive_reports()`
   to drain abandoned reports, including failed STOPs. Each occupies a slot
@@ -561,6 +568,19 @@ press. See the [blocking](../examples/operation_handles.rs) and
   teardown and keep the original for collecting reports. Preserve both
   teardown errors and motion evidence. A successful close alone cannot tell
   you whether a STOP succeeded.
+
+Adapters with interruptible waits or fallible result conversion can use
+`camera.start_drive_for(&command, duration)` on either facade. This queues
+the drive immediately. Keep its `PendingDrive` and call `wait(Some(budget))`
+repeatedly or `wait(None)` once. Await the wait on async cameras. A timeout
+returns `Ok(None)` without changing the drive deadline. Dropping the
+observer withdraws pending admission or expedites cleanup.
+
+When a wait returns a `DriveDelivery`, borrow `report()` for conversion.
+Call `take()` only after successful delivery. It releases the result slot
+immediately. Dropping an unaccepted delivery returns the report to the
+session with the slot still occupied. `session.claim_drive_reports()`
+offers the same protection when forwarding abandoned reports.
 
 The deadline schedules cleanup. Pacing, outstanding writes and replies can
 delay it. A stalled owner runtime, process termination, power loss or

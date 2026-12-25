@@ -51,7 +51,7 @@ impl DriveReports {
         }
     }
 
-    fn reserve(&self) -> Result<Delivery> {
+    fn reserve(&self) -> Result<DriveDelivery> {
         let mut slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
         if slots.occupied == self.capacity {
             return Err(Error::RuntimeQueueFull {
@@ -59,10 +59,24 @@ impl DriveReports {
             });
         }
         slots.occupied += 1;
-        Ok(Delivery {
-            slots: self.slots.clone(),
+        Ok(DriveDelivery {
+            slots: Some(self.slots.clone()),
             report: None,
         })
+    }
+
+    pub(super) fn claim(&self) -> Vec<DriveDelivery> {
+        let reports = {
+            let mut slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
+            std::mem::take(&mut slots.unclaimed)
+        };
+        reports
+            .into_iter()
+            .map(|report| DriveDelivery {
+                slots: Some(self.slots.clone()),
+                report: Some(report),
+            })
+            .collect()
     }
 
     pub(super) fn take(&self) -> Vec<DriveReport> {
@@ -73,26 +87,73 @@ impl DriveReports {
     }
 }
 
-#[derive(Debug)]
-pub(super) struct Delivery {
-    slots: Arc<Mutex<Slots>>,
+/// A completed drive whose result still occupies one session slot.
+///
+/// For adapters that must convert a report before accepting it, inspect
+/// [`Self::report`] first. [`Self::take`] releases the slot. Dropping an
+/// unconsumed delivery returns the report to the session, even after close.
+/// Neither action changes motion or sends a command.
+///
+/// ```
+/// use grafton_visca::operation::DriveDelivery;
+///
+/// fn forward(mut delivery: DriveDelivery, send: impl FnOnce(String) -> bool) {
+///     if let Some(report) = delivery.report() {
+///         if send(format!("{report:?}")) {
+///             let _ = delivery.take();
+///         }
+///     }
+/// }
+/// ```
+#[must_use = "take the report or drop it to return it to the session"]
+pub struct DriveDelivery {
+    slots: Option<Arc<Mutex<Slots>>>,
     report: Option<DriveReport>,
 }
 
-impl Delivery {
-    pub(super) fn receive(mut self) -> Result<DriveReport> {
-        self.report.take().ok_or(Error::OwnerTerminated)
+impl std::fmt::Debug for DriveDelivery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DriveDelivery")
+            .field("report", &self.report)
+            .finish()
     }
 }
 
-impl Drop for Delivery {
-    fn drop(&mut self) {
-        let mut slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
+impl DriveDelivery {
+    /// Borrows the report until it has been taken.
+    #[must_use]
+    pub fn report(&self) -> Option<&DriveReport> {
+        self.report.as_ref()
+    }
+
+    /// Accepts the report once, immediately freeing its session slot.
+    #[must_use]
+    pub fn take(&mut self) -> Option<DriveReport> {
+        let report = self.report.take()?;
+        self.finish();
+        Some(report)
+    }
+
+    pub(crate) fn receive(mut self) -> Result<DriveReport> {
+        self.take().ok_or(Error::OwnerTerminated)
+    }
+
+    fn finish(&mut self) {
+        let Some(shared) = self.slots.take() else {
+            return;
+        };
+        let mut slots = shared.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(report) = self.report.take() {
             slots.unclaimed.push(report);
         } else {
             slots.occupied -= 1;
         }
+    }
+}
+
+impl Drop for DriveDelivery {
+    fn drop(&mut self) {
+        self.finish();
     }
 }
 
@@ -142,8 +203,9 @@ impl Drop for DriveClaim<'_> {
 }
 
 pub(crate) struct DriveAdmission {
+    pub(super) admitted: bool,
     pub(super) queued: QueuedAdmission<CommandOutcome, Admitted>,
-    pub(super) end: flume::Receiver<Delivery>,
+    pub(super) end: flume::Receiver<DriveDelivery>,
 }
 
 impl OwnerHandleCore {
@@ -192,6 +254,7 @@ impl OwnerHandleCore {
                     complete: false,
                 },
                 DriveAdmission {
+                    admitted: false,
                     queued,
                     end: receiver,
                 },
@@ -202,8 +265,8 @@ impl OwnerHandleCore {
 
 #[derive(Debug)]
 struct Evidence {
-    end: flume::Sender<Delivery>,
-    delivery: Delivery,
+    end: flume::Sender<DriveDelivery>,
+    delivery: DriveDelivery,
     axis: AffectedAxes,
     duration: Duration,
     application: DriveApplication,
@@ -290,19 +353,8 @@ impl DrivePlan {
     }
 
     fn can_replace(&self, write: &MotionWrite) -> bool {
-        self.halt.target == write.target
-            && write.axes.contains(self.evidence.axis)
-            && matching_stop(write, self.stop_wire())
+        write.replaces(self.halt.target, self.evidence.axis, self.stop_wire())
     }
-}
-
-// An ordinary focus STOP cannot release a held Push AF button, and vice
-// versa. Compare the STOP actually dispatched, including stop_all's encoding.
-fn matching_stop(write: &MotionWrite, expected: Option<&Arc<EncodedMessage>>) -> bool {
-    write
-        .stop
-        .as_ref()
-        .is_none_or(|sent| expected.is_some_and(|stop| stop.as_bytes() == sent.as_bytes()))
 }
 
 /// The halt boundary carries the original reporter through STOP admission.
@@ -420,10 +472,12 @@ impl OwnerState {
                     return false;
                 };
                 if stop == id
-                    || cleanup.write.target != write.target
                     || cleanup.write.transmission >= write.transmission
-                    || !write.axes.contains(cleanup.evidence.axis)
-                    || !matching_stop(&write, cleanup.stop.as_ref())
+                    || !write.replaces(
+                        cleanup.write.target,
+                        cleanup.evidence.axis,
+                        cleanup.stop.as_ref(),
+                    )
                 {
                     return false;
                 }

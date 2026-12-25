@@ -7,7 +7,7 @@ use crate::{
 };
 use grafton_visca::{
     command::{focus, pan_tilt, zoom},
-    operation::{DriveApplication, DriveReport},
+    operation::{DriveApplication, DriveDelivery, DriveReport},
     profiles::AnyProfile,
     request::DriveCommand,
     types::{FocusSpeed, HighResolutionZoomSpeed, PanTiltDirection, ZoomSpeed},
@@ -17,7 +17,39 @@ use pyo3::prelude::*;
 use serde_json::json;
 use std::time::Duration;
 
-pub fn report(value: &DriveReport) -> String {
+/// The same transfer covers a single observer and a session drain. Python
+/// converts the whole batch before releasing any of its native reservations.
+#[pyclass(module = "grafton_visca._native")]
+pub struct DriveTransfer(pub Vec<DriveDelivery>);
+
+#[pymethods]
+impl DriveTransfer {
+    fn reports(&self) -> PyResult<Vec<String>> {
+        self.0
+            .iter()
+            .map(|delivery| {
+                delivery
+                    .report()
+                    .map(report)
+                    .ok_or_else(|| native(Error::OwnerTerminated))
+            })
+            .collect()
+    }
+
+    fn accept(&mut self, py: Python<'_>) -> PyResult<()> {
+        py.check_signals()?;
+        for mut delivery in self.0.drain(..) {
+            let _ = delivery.take();
+        }
+        Ok(())
+    }
+
+    fn abandon(&mut self) {
+        self.0.clear();
+    }
+}
+
+fn report(value: &DriveReport) -> String {
     let (application, failure) = match &value.application {
         DriveApplication::Applied => ("applied", None),
         DriveApplication::Unconfirmed => ("unconfirmed", None),

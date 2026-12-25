@@ -244,7 +244,7 @@ async fn withdrawn_or_expired_drive_never_writes_even_with_a_live_cleanup_task()
             )
             .unwrap();
         let duration = Duration::from_millis(50);
-        let (claim, admission) = handle.begin_drive(prepared, halt, duration).unwrap();
+        let (claim, mut admission) = handle.begin_drive(prepared, halt, duration).unwrap();
         assert_eq!(handle.core.admissions.len(), 1);
         let mut claim = Some(claim);
         if withdraw {
@@ -256,7 +256,7 @@ async fn withdrawn_or_expired_drive_never_writes_even_with_a_live_cleanup_task()
         let harness = harness();
         let writes = Arc::clone(&harness.writes);
         let actor_task = tokio::spawn(actor.run(harness.driver));
-        assert!(handle.observe_drive(admission).await.is_err());
+        assert!(handle.observe_drive(&mut admission, None).await.is_err());
         drop(claim);
         let metrics = handle.metrics().await.unwrap();
         assert_eq!(metrics.admitted, 0);

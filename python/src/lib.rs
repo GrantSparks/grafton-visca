@@ -23,6 +23,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("RUST_COMPILER", env!("VISCA_RUSTC"))?;
     module.add("NativeError", module.py().get_type::<error::NativeError>())?;
     module.add_function(wrap_pyfunction!(profiles::registry, module)?)?;
+    module.add_class::<drive::DriveTransfer>()?;
     asynchronous::configure_runtime();
     module.add_function(wrap_pyfunction!(asynchronous::connect_async, module)?)?;
     module.add_class::<asynchronous::AsyncSession>()?;

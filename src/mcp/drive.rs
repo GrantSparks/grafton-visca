@@ -67,15 +67,16 @@ impl Target {
             return Err(invalid("Service shutting down"));
         }
         let (tx, mut rx) = oneshot::channel();
-        let (claim, admission) = live.owner().begin_drive(prepared, halt, duration)?;
+        let (claim, mut admission) = live.owner().begin_drive(prepared, halt, duration)?;
         let generation = live.generation;
         let owner = live.owner().clone();
         // Keep the service's failure record even if the client disappears.
         // All motion policy and evidence collection live in the session.
         tokio::spawn(async move {
             let result = owner
-                .observe_drive(admission)
+                .observe_drive(&mut admission, None)
                 .await
+                .and_then(|delivery| delivery.ok_or(Error::OwnerTerminated)?.receive())
                 .map(|report| active.0.drive_outcome(generation, report));
             let _ = tx.send(result);
         });

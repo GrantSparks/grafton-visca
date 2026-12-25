@@ -171,6 +171,8 @@ pub use crate::outcome::{
     CancellationOutcome, DriveApplication, DriveReport, DriveStopReason, HaltOutcome, HaltReport,
     Settlement,
 };
+#[cfg(any(feature = "blocking", feature = "async"))]
+pub use crate::runtime::owner::drives::DriveDelivery;
 
 #[cfg(all(test, any(feature = "blocking", feature = "async")))]
 #[test]
