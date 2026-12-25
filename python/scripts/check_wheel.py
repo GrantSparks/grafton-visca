@@ -203,6 +203,7 @@ def graph():
         r"^(rmcp|grafton-visca-test-support) ", tree, re.M
     ):
         raise RuntimeError("Development or MCP code entered the production wheel")
+    return library.split()[1].removeprefix("v")
 
 
 def linux_contracts(tools, python, tmp):
@@ -250,9 +251,18 @@ def linux_contracts(tools, python, tmp):
 def validate(tmp, release):
     uv = uv_binary(tmp)
     tools = environment(uv, tmp, "tools", BOUNDS[0])
-    packages = ["maturin==1.17.0", "abi3audit==0.0.26"]
+    portable = LINUX and release is not None
+    maturin = "maturin[zig]" if portable else "maturin"
+    packages = [f"{maturin}==1.17.0", "abi3audit==0.0.26"]
+    options = []
     if LINUX:
         packages.extend(["auditwheel==6.8.2", "mypy==2.5.0", "ruff==0.17.8"])
+    if portable:
+        packages.append("ziglang==0.17.1")
+        options = ["--zig", "--compatibility", "manylinux_2_17"]
+        os.environ["CARGO_ZIGBUILD_PYTHON_PATH"] = str(tools)
+    if release and sys.platform == "darwin":
+        os.environ["MACOSX_DEPLOYMENT_TARGET"] = "11.0"
     run(
         uv,
         "pip",
@@ -270,7 +280,10 @@ def validate(tmp, release):
     os.environ["VISCA_REVISION"] = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], text=True, cwd=ROOT
     ).strip()
-    graph()
+    os.environ["VISCA_COMPILER"] = subprocess.check_output(
+        ["rustc", "--version"], text=True, cwd=PACKAGE
+    ).strip()
+    os.environ["VISCA_RUST_VERSION"] = graph()
     out = tmp / "wheel"
     profile = "release" if release else "dev"
     run(
@@ -284,6 +297,7 @@ def validate(tmp, release):
         profile,
         "--interpreter",
         tools,
+        *options,
         "--out",
         out,
         cwd=PACKAGE,
@@ -293,9 +307,16 @@ def validate(tmp, release):
     if "-cp311-abi3-" not in wheel.name:
         raise RuntimeError(f"Incorrect stable ABI tag on {wheel.name}")
     run(tools, "-I", "-m", "abi3audit", "--strict", "--summary", wheel, cwd=tmp)
-    if LINUX:
-        run(tools, "-I", "-m", "auditwheel", "show", wheel, cwd=tmp)
-    run(tools, "-I", PACKAGE / "scripts/native_deps.py", wheel, cwd=tmp)
+    if release:
+        run(tools, "-I", PACKAGE / "scripts/release_wheels.py", wheel, cwd=tmp)
+    run(
+        tools,
+        "-I",
+        PACKAGE / "scripts/native_deps.py",
+        wheel,
+        *(["--release"] if release else []),
+        cwd=tmp,
+    )
     installed = []
     for version in BOUNDS:
         python = environment(uv, tmp, "cpython-" + version, version)

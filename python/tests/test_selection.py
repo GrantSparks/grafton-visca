@@ -35,12 +35,21 @@ class WheelSelection(unittest.TestCase):
             "python/Cargo.lock",
         )
         linux_only = (
-            "python/tests/test_drives.py",
-            "python/tests/contracts.py",
-            "python/tests/peer.py",
-            "python/tests/support/recorder.rs",
             "python/examples/drive.py",
-            *gate["LINUX_ONLY"],
+            "python/examples/inquiries.py",
+            "python/examples/movement.py",
+            "python/examples/multi_camera.py",
+            "python/tests/contracts.py",
+            "python/tests/error_transport.py",
+            "python/tests/interrupt.py",
+            "python/tests/peer.py",
+            "python/tests/shutdown.py",
+            "python/tests/support/recorder.rs",
+            "python/tests/test_async.py",
+            "python/tests/test_blocking.py",
+            "python/tests/test_drives.py",
+            "python/tests/test_motion.py",
+            "python/tests/test_selection.py",
             "src/camera/profile_registry.rs",
             "tests/fixtures/gallery.json",
             "testdata/wire.txt",
@@ -59,6 +68,9 @@ class WheelSelection(unittest.TestCase):
             for name in shared:
                 paths = [Path("python/tests/test_motion.py"), Path(name)]
                 self.assertTrue(relevant(paths, linux=linux))
+        # A newly shared fixture must win even if left in the exemption list.
+        with patch.dict(relevant.__globals__, SHARED_TESTS={"python/tests/peer.py"}):
+            self.assertTrue(relevant([Path("python/tests/peer.py")], linux=False))
 
     def test_uncertain_history_runs_on_all_platforms(self):
         for event, data in (
@@ -154,7 +166,7 @@ class WheelSelection(unittest.TestCase):
 
             fixture = root / "python/tests/peer.py"
             shipped = root / "python/grafton_visca/peer.py"
-            smoke = root / "python/tests/smoke.py"
+            smoke = root / "python/tests/smoke_helper.py"
             fixture.parent.mkdir(parents=True)
             shipped.parent.mkdir()
             fixture.write_text("fixture")

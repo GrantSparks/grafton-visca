@@ -10,9 +10,25 @@ device inventory, run record or sign-off (#1008).
 ## Python wheels
 
 The Python distribution has an independent version in `python/Cargo.toml`.
-Update its lockfile and the Unreleased record together. Bumping the Rust
-workspace version also requires refreshing the path packages in
-`python/Cargo.lock`. The PyO3 consumer stays unpublished on crates.io.
+When it changes, update the `python-v<version>` links to the examples in
+`python/README.md`, its lockfile and the Unreleased record together. The
+PyO3 consumer stays unpublished on crates.io.
+
+The [installation table](python/README.md#installation-and-discovery)
+defines the supported CPUs and system versions. Release builds use the
+locked Rust consumer and one optimized `cp311-abi3` extension per host.
+Linux uses Maturin 1.17.0 with Zig 0.17.1 to target
+`manylinux_2_17_x86_64`. Auditwheel checks the ELF policy and versioned
+symbols. macOS uses an arm64 deployment target of 11.0. The Windows
+extension targets x86-64. Development wheels may have newer Linux symbols.
+
+For a local rehearsal on one supported host, run
+`python3 python/scripts/check_wheel.py --release /path/to/empty-directory`
+from a clean checkout. This builds once, checks identity, ABI and native
+imports and runs offline installs on standard CPython 3.11 and 3.15.
+Both interpreters query a loopback camera with blocking and asyncio APIs
+and observe both disconnects. Only Linux runs the full consumer contracts
+and repeated drive checks.
 
 1. Wait for the complete main-push CI to succeed. For a release, configure
    the protected `pypi` environment and the
@@ -20,17 +36,23 @@ workspace version also requires refreshing the path packages in
    for `python-release.yml`. Confirm the distribution name and version.
    Create an annotated `python-v<version>` tag for that exact green
    commit, using the version from the Python Cargo manifest.
-2. Dispatch **Python wheel release** on that same main commit with
-   publication enabled. The workflow checks the tag and CI before building
-   one optimized `cp311-abi3` wheel each for Linux x86-64, Windows x86-64
-   and macOS arm64. For a standalone rehearsal, leave publication disabled.
-   Rehearsals need no tag and their artifacts stay in Actions.
-3. Before approving the `pypi` environment, review the ABI and serial
-   dependency audits, binary installs at the supported CPython bounds and
-   the longer Linux drive checks in this run. The wheel embeds the linked
-   Rust version, exact commit and compiler. The separate publisher verifies
-   the checksums and sends those same files unchanged. No checkout,
-   compiler or repository code runs in the publishing job.
+2. For a rehearsal, dispatch **Python wheel release** on green main
+   with `publish=false`. No tag is needed. Review the audits, hashes,
+   embedded revision, linked Rust version and compiler on each host.
+   Linux also installs the same wheel with networking disabled in the
+   pinned PyPA manylinux2014 image on glibc 2.17. This tests the loader
+   and runtime on the host kernel. It does not exercise camera hardware.
+3. The verification job checks the three downloaded wheels against their
+   original hashes, filenames, internal tags, versions, `Requires-Python`
+   and source revision. It runs strict Twine checks and verifies all four
+   example links in the rendered index description. Rehearsal artifacts
+   stay in Actions.
+4. For publication, dispatch with `publish=true` on the exact annotated
+   commit. The source gate checks the tag before the builds. Review the
+   verification summary and the tests from that run before approving the
+   protected `pypi` environment. The publisher checks the verified manifest
+   against the same downloaded files. It has no checkout or compiler and
+   runs no repository code.
 
 The instructions below apply to the two Rust crates.
 

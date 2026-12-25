@@ -1,5 +1,6 @@
 """Small binary-only interpreter check. Run with python -I outside the checkout."""
 
+import asyncio
 import os
 import socket
 import sys
@@ -9,7 +10,13 @@ from importlib.metadata import distribution
 from pathlib import Path
 
 import grafton_visca
-from grafton_visca import RUST_BUILD, Camera, Profile, ZoomPosition
+from grafton_visca import RUST_BUILD, AsyncCamera, Camera, Profile, ZoomPosition
+
+
+async def async_inquiry(address: str, profile: Profile) -> None:
+    async with AsyncCamera.tcp(address, profile=profile) as camera:
+        assert await camera.zoom.position() == ZoomPosition(4096)
+    assert camera.closed
 
 
 def smoke() -> None:
@@ -19,6 +26,10 @@ def smoke() -> None:
     assert not sysconfig.get_config_var("Py_GIL_DISABLED")
     if "VISCA_REVISION" in os.environ:
         assert RUST_BUILD.revision == os.environ["VISCA_REVISION"], RUST_BUILD
+    if "VISCA_RUST_VERSION" in os.environ:
+        assert RUST_BUILD.version == os.environ["VISCA_RUST_VERSION"], RUST_BUILD
+    if "VISCA_COMPILER" in os.environ:
+        assert RUST_BUILD.compiler == os.environ["VISCA_COMPILER"], RUST_BUILD
     package = Path(grafton_visca.__file__).resolve()
     assert package.is_relative_to(Path(sys.prefix).resolve()), package
     assert package.with_name("py.typed").is_file()
@@ -40,23 +51,25 @@ def smoke() -> None:
         server.settimeout(5)
 
         def camera_reply() -> None:
-            stream, _ = server.accept()
-            with stream:
-                stream.settimeout(5)
-                with stream.makefile("rb") as reader:
+            for _ in range(2):
+                stream, _address = server.accept()
+                with stream, stream.makefile("rb") as reader:
+                    stream.settimeout(5)
                     observed.append(reader.read(5))
                     stream.sendall(bytes.fromhex("90 50 01 00 00 00 ff"))
                     observed.append(reader.read(1))
 
         thread = threading.Thread(target=camera_reply, daemon=True)
         thread.start()
-        with Camera.tcp(
-            f"127.0.0.1:{server.getsockname()[1]}", profile=profile
-        ) as camera:
+        address = f"127.0.0.1:{server.getsockname()[1]}"
+        with Camera.tcp(address, profile=profile) as camera:
             assert camera.zoom.position() == ZoomPosition(4096)
+        assert camera.closed
+        asyncio.run(async_inquiry(address, profile))
         thread.join(5)
         assert not thread.is_alive()
-        assert observed == [bytes.fromhex("81 09 04 47 ff"), b""]
+        assert observed == [bytes.fromhex("81 09 04 47 ff"), b""] * 2
+        print("Blocking and asyncio TCP zoom inquiries and disconnects passed.")
 
 
 if __name__ == "__main__":

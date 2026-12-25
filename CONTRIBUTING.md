@@ -543,7 +543,10 @@ and the pinned Rust toolchain available. The script provisions the pinned
 tools under a temporary directory and builds a single locked development
 wheel. It audits the stable ABI and native dependencies, then installs the
 same artifact offline on standard CPython 3.11 and 3.15 in fresh environments
-outside the source tree. On Linux the lower bound runs the typed consumer
+outside the source tree. Both bounds check the embedded build identity and
+exercise blocking and asyncio TCP inquiry and close. Release validation also
+checks the [platform floors](python/README.md#installation-and-discovery).
+On Linux the lower bound runs the typed consumer
 contracts and the hardware-free suite. The separate Rust recorder links
 the simulator only after the production wheel is built.
 

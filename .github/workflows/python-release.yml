@@ -64,15 +64,58 @@ jobs:
       - uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0
       - name: Build once, audit and install on both CPython bounds
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} python/scripts/check_wheel.py --release dist
+      - name: Smoke the same Linux wheel offline with glibc 2.17
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          image=quay.io/pypa/manylinux2014_x86_64@sha256:f3ba30ce0e39cd5ace96fe94e47cb9c4218e99eb1bb51610ae7a13554759d6cd
+          docker run --rm --network none --entrypoint /bin/bash \
+            -v "$PWD/dist:/wheels:ro" -v "$PWD/python/tests/smoke.py:/smoke.py:ro" \
+            -e VISCA_REVISION="$GITHUB_SHA" "$image" -c '
+              set -euo pipefail
+              getconf GNU_LIBC_VERSION
+              test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.17"
+              /opt/python/cp311-cp311/bin/python -I -m venv /tmp/consumer
+              /tmp/consumer/bin/python -I -m pip install --no-index --only-binary=:all: --no-deps /wheels/*.whl
+              /tmp/consumer/bin/python -I -B /smoke.py 3.11
+            '
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheel-${{ matrix.os }}
           path: dist/
           if-no-files-found: error
 
+  verify:
+    name: Check release set and rendered package description
+    needs: wheels
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      checksums: ${{ steps.verify.outputs.checksums }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: wheel-*
+          merge-multiple: true
+          path: candidates
+      - name: Verify all three identities, original hashes and index metadata
+        id: verify
+        env:
+          VISCA_REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/metadata"
+          python="$RUNNER_TEMP/metadata/bin/python"
+          "$python" -I -m pip install --only-binary=:all: twine==7.0.0 'readme-renderer[md]==46.0' comrak==0.0.16
+          "$python" -I -m twine check --strict candidates/*.whl
+          "$python" -I python/scripts/release_wheels.py candidates
+
   publish:
     name: Publish the tested artifacts
-    needs: wheels
+    needs: verify
     if: inputs.publish
     environment: pypi
     runs-on: ubuntu-24.04
@@ -87,14 +130,15 @@ jobs:
           merge-multiple: true
           path: candidates
       - name: Verify the three original wheels without rebuilding
+        env:
+          TESTED_CHECKSUMS: ${{ needs.verify.outputs.checksums }}
         run: |
           set -euo pipefail
           mkdir dist
           cd candidates
-          wheels=(*-cp311-abi3-*.whl)
-          test "${#wheels[@]}" = 3
-          for wheel in "${wheels[@]}"; do
+          sha256sum --check --strict <<< "$TESTED_CHECKSUMS"
+          while read -r _ wheel; do
             sha256sum --check --strict "$wheel.sha256"
             mv -- "$wheel" ../dist/
-          done
+          done <<< "$TESTED_CHECKSUMS"
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
