@@ -131,6 +131,7 @@ mod rc3_g2_example_regressions;
 mod release_gate_citations;
 mod runtime_neutral_session_construction;
 mod serialization_test;
+mod timed_drives;
 mod timeout_category_tests;
 mod tokio_connect_future_send;
 mod ts_rs_integration;

@@ -58,3 +58,8 @@ pub use crate::requests::{
 
 pub(crate) mod policy;
 pub use policy::{CommandPolicy, InquiryPolicy, OperationPolicy};
+
+#[cfg(any(feature = "blocking", feature = "async"))]
+mod drive;
+#[cfg(any(feature = "blocking", feature = "async"))]
+pub use drive::DriveCommand;

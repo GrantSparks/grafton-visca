@@ -43,6 +43,7 @@ SUITES = {
     "issue_1135_lens_sampling": "",
     "issue_1136_sony_inquiry_retry": "",
     "issue_1138_sony_startup_reset": "",
+    "timed_drives": "deadlines",
 }
 
 

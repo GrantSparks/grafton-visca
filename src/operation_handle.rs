@@ -28,8 +28,9 @@ macro_rules! operation_handle {
         ///
         /// Dropping the handle [detaches](Self::detach) observation. A drive
         /// can continue after an early return or panic. End continuous motion
-        /// with the axis's `stop()` or `camera.motion().stop_all()`. To attempt
-        /// a STOP on scope exit, see the [guard example](https://github.com/GrantSparks/grafton-visca/blob/main/examples/operation_handles.rs).
+        /// with the axis's `stop()` or `camera.motion().stop_all()`. For a timed
+        /// movement with owner-managed STOP, see the
+        /// [drive_for example](https://github.com/GrantSparks/grafton-visca/blob/main/examples/operation_handles.rs).
         #[must_use = $must_use]
         pub struct Operation<K>
         where

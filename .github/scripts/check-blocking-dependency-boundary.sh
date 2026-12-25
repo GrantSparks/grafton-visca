@@ -26,6 +26,8 @@ readonly forbidden=(
     futures-executor
     pollster
     rmcp
+    pyo3
+    pyo3-ffi
     axum
     uuid
 )
@@ -63,7 +65,7 @@ check_graph() {
     local dependency
     for dependency in "${forbidden[@]}"; do
         if grep -Eq "^${dependency} v[0-9]" <<<"${graph}"; then
-            printf 'blocking feature set %q unexpectedly links async dependency %q\n' \
+            printf 'blocking feature set %q unexpectedly links forbidden dependency %q\n' \
                 "${features}" "${dependency}" >&2
             printf '%s\n' "${graph}" >&2
             return 1
@@ -75,4 +77,4 @@ check_graph blocking
 check_graph transport-serial
 check_graph blocking,test-utils
 
-printf 'Blocking dependency boundary passed: native blocking (including test-utils) has no async runtime/executor dependencies.\n'
+printf 'Blocking dependency boundary passed: native blocking (including test-utils) has no async runtime, MCP or Python dependencies.\n'

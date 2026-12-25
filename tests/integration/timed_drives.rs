@@ -1,0 +1,365 @@
+//! The owner, not the observer, owns deadlines and the exact STOP.
+
+#![cfg(any(
+    feature = "blocking",
+    feature = "runtime-tokio",
+    feature = "runtime-smol"
+))]
+#![allow(clippy::expect_used)]
+
+use std::time::Duration;
+
+use grafton_visca::{
+    command::{focus, pan_tilt, zoom},
+    config::SessionConfig,
+    operation::{DriveApplication, DriveReport, DriveStopReason, HaltOutcome},
+    profiles::{AnyProfile, PtzOpticsG2, SonyFr7},
+    types::{
+        AffectedAxes, HighResolutionZoomSpeed, IndividualCameraId, PanSpeed, PanTiltDirection,
+        PanTiltSpeed, TiltSpeed,
+    },
+};
+use grafton_visca_test_support::{
+    facade_matrix,
+    fake_camera::{frames, FakeCamera, ZOOM_STOP, ZOOM_TELE},
+};
+
+const CAMERA: IndividualCameraId = IndividualCameraId::CAMERA_1;
+
+fn config() -> SessionConfig {
+    SessionConfig::from_compile_time::<PtzOpticsG2>().expect("G2 config")
+}
+
+fn assert_zoom_stopped(report: &DriveReport, reason: DriveStopReason) {
+    assert_eq!(report.axes, AffectedAxes::ZOOM);
+    assert_eq!(report.target, CAMERA);
+    assert_eq!(report.stop_reason, reason, "{report:?}");
+    assert!(
+        matches!(report.application, DriveApplication::Applied),
+        "{report:?}"
+    );
+    let halt = report.halt.as_ref().expect("STOP");
+    assert!(matches!(halt.zoom, HaltOutcome::Applied), "{report:?}");
+    assert!(matches!(halt.pan_tilt, HaltOutcome::NotRequested));
+    assert!(matches!(halt.focus, HaltOutcome::NotRequested));
+}
+
+facade_matrix! {
+    fn unsupported_or_out_of_bounds_drives_never_reach_the_wire() {
+        let fake = FakeCamera::acking(1);
+        let session = open!(fake, config()).expect("G2");
+        let camera = session.camera::<AnyProfile>(CAMERA).expect("runtime camera");
+        for invalid in [Duration::ZERO, Duration::from_micros(999), Duration::from_millis(10_001)] {
+            assert!(wait!(camera.drive_for(&zoom::Tele, invalid)).is_err());
+        }
+        assert!(wait!(camera.drive_for(&focus::PushAutoFocusPress, DriveReport::MIN_DURATION)).is_err());
+        assert!(wait!(camera.drive_for(
+            &zoom::WideHighResolution::new(HighResolutionZoomSpeed::MIN),
+            DriveReport::MAX_DURATION,
+        )).is_err());
+        let fast = pan_tilt::Drive::new(PanTiltDirection::Left,
+            PanTiltSpeed::new(PanSpeed::MAX, TiltSpeed::MAX));
+        assert!(wait!(camera.drive_for(&fast, DriveReport::MAX_DURATION)).is_err());
+        assert!(fake.writes().is_empty());
+        assert!(session.take_drive_reports().is_empty());
+        wait!(session.close()).expect("close");
+    }
+
+    fn closing_waits_for_the_matching_stop_and_preserves_its_outcome() {
+        let fake = FakeCamera::acking(1);
+        let session = open!(fake, config()).expect("G2");
+        let camera = session.camera::<PtzOpticsG2>(CAMERA).expect("static camera");
+        let (report, ()) = together!({
+            wait!(camera.drive_for(&zoom::Tele, DriveReport::MAX_DURATION)).expect("drive")
+        }, {
+            wait_for_reads!(fake, 2);
+            wait!(session.clone().close()).expect("close");
+            assert_eq!(fake.writes(), [ZOOM_TELE, ZOOM_STOP]);
+        });
+        assert_zoom_stopped(&report, DriveStopReason::Shutdown);
+        assert!(session.take_drive_reports().is_empty());
+    }
+
+    fn high_resolution_zoom_and_held_focus_use_distinct_stop_encodings() {
+        let fake = FakeCamera::visca(|_, answer| {
+            answer.reply(frames::ack(1)).reply(frames::complete(1));
+        });
+        let config = SessionConfig::from_compile_time::<SonyFr7>().expect("FR7 config");
+        let session = open!(fake, config).expect("FR7 session");
+        let camera = session.camera::<SonyFr7>(CAMERA).expect("FR7 camera");
+        let duration = DriveReport::MAX_DURATION;
+        let (zoom, ()) = together!({
+            let drive = zoom::TeleHighResolution::new(HighResolutionZoomSpeed::MAX);
+            wait!(camera.drive_for(&drive, duration)).expect("high-resolution drive")
+        }, {
+            wait_for_reads!(fake, 2);
+            session.shutdown().expect("request shutdown");
+        });
+        assert_zoom_stopped(&zoom, DriveStopReason::Shutdown);
+        wait!(session.close()).expect("close");
+        let session = open!(fake, config).expect("FR7 session");
+        let camera = session.camera::<AnyProfile>(CAMERA).expect("runtime camera");
+        let (hold, ()) = together!({
+            wait!(camera.drive_for(&focus::PushAutoFocusPress, duration)).expect("hold")
+        }, {
+            wait_for_reads!(fake, 6);
+            session.shutdown().expect("request shutdown");
+        });
+        assert_eq!(hold.axes, AffectedAxes::FOCUS);
+        assert!(matches!(hold.halt.expect("release").focus, HaltOutcome::Applied));
+        wait!(session.close()).expect("close");
+        assert_eq!(fake.take_payloads(), [
+            vec![0x81, 1, 0x7e, 4, 0x17, 2, 7, 15, 15, 14, 0xff],
+            vec![0x81, 1, 0x7e, 4, 0x17, 0, 0, 0, 0, 0, 0xff],
+            vec![0x81, 1, 0x7e, 4, 0x58, 1, 0xff],
+            vec![0x81, 1, 0x7e, 4, 0x58, 0, 0xff],
+        ]);
+    }
+}
+
+#[cfg(any(
+    feature = "runtime-tokio",
+    all(
+        feature = "test-utils",
+        any(feature = "blocking", feature = "runtime-smol")
+    )
+))]
+mod deadlines {
+    use super::*;
+    use grafton_visca::{config::OperationalTuning, tuning::RetryLimit, types::ZoomPosition};
+    use grafton_visca_test_support::fake_camera::FOCUS_STOP;
+
+    const INTERVAL: Duration = Duration::from_millis(500);
+    const WIDE: &[u8] = &[0x81, 1, 4, 7, 3, 0xff];
+    const NEAR: &[u8] = &[0x81, 1, 4, 8, 3, 0xff];
+    const SET_ZOOM: &[u8] = &[0x81, 1, 4, 0x47, 1, 0, 0, 0, 0xff];
+
+    facade_matrix! {
+        paused:
+        fn shutdown_pumps_the_stop_without_starting_queued_ordinary_work() {
+            let fake = FakeCamera::acking(1);
+            let config = config().with_tuning(OperationalTuning::new()
+                .with_command_spacing(Duration::from_secs(1)));
+            let session = open!(fake, config).expect("G2");
+            let camera = session.camera::<PtzOpticsG2>(CAMERA).expect("camera");
+            let second = camera.clone();
+            let (drive, ()) = together!({
+                wait!(camera.drive_for(&zoom::Tele, DriveReport::MAX_DURATION)).expect("drive")
+            }, {
+                wait_for_reads!(fake, 2);
+                wait!(second.focus().near()).expect("focus admission").detach();
+                wait!(session.clone().close()).expect("close");
+            });
+            assert_zoom_stopped(&drive, DriveStopReason::Shutdown);
+            assert_eq!(fake.writes(), [ZOOM_TELE, ZOOM_STOP]);
+        }
+
+        fn queue_time_counts_and_an_unwritten_drive_cannot_retire_the_old_stop() {
+            let fake = FakeCamera::acking(1);
+            let config = config().with_tuning(OperationalTuning::new()
+                .with_command_spacing(Duration::from_secs(1)));
+            let session = open!(fake, config).expect("G2");
+            let camera = session.camera::<PtzOpticsG2>(CAMERA).expect("G2 camera");
+            let second = camera.clone();
+            let (first, queued) = together!({
+                wait!(camera.drive_for(&zoom::Tele, Duration::from_secs(2))).expect("first")
+            }, {
+                wait_for_reads!(fake, 2);
+                wait!(second.drive_for(&zoom::Wide, INTERVAL)).expect("queued")
+            });
+            assert_zoom_stopped(&first, DriveStopReason::Expired);
+            assert_eq!(queued.stop_reason, DriveStopReason::NotStarted);
+            assert!(matches!(queued.application, DriveApplication::Failed(_)));
+            assert!(queued.halt.is_none());
+            pause!(Duration::from_secs(3));
+            assert_eq!(fake.writes(), [ZOOM_TELE, ZOOM_STOP]);
+            wait!(session.close()).expect("close");
+        }
+
+        fn only_confirmed_application_retires_an_older_drive() {
+            for reject in [false, true] {
+                let fake = FakeCamera::new(move |frame, answer| {
+                    if reject && frame == WIDE {
+                        answer.reply([0x90, 0x60, 0x41, 0xff]);
+                    } else {
+                        answer.reply(frames::ack(1)).reply(frames::complete(1));
+                    }
+                });
+                let config = config().with_tuning(OperationalTuning::new().with_retry_limit(RetryLimit::MIN));
+                let session = open!(fake, config).expect("G2");
+                let camera = session.camera::<PtzOpticsG2>(CAMERA).expect("G2 camera");
+                let second = camera.clone();
+                let started = now!();
+                let (first, replacement) = together!({
+                    wait!(camera.drive_for(&zoom::Tele, INTERVAL)).expect("first")
+                }, {
+                    wait_for_reads!(fake, 2);
+                    wait!(second.drive_for(&zoom::Wide, Duration::from_secs(2))).expect("replacement")
+                });
+                if reject {
+                    assert_zoom_stopped(&first, DriveStopReason::Expired);
+                    assert_eq!(replacement.stop_reason, DriveStopReason::NotStarted);
+                    assert!(now!() - started < Duration::from_secs(1));
+                } else {
+                    assert_eq!(first.stop_reason, DriveStopReason::Superseded);
+                    assert!(first.halt.is_none());
+                    assert_zoom_stopped(&replacement, DriveStopReason::Expired);
+                    assert!(now!() - started >= Duration::from_secs(2));
+                }
+                assert_eq!(fake.writes(), [ZOOM_TELE, WIDE, ZOOM_STOP]);
+                wait!(session.close()).expect("close");
+            }
+        }
+
+        fn ack_is_insufficient_even_when_the_replacement_has_a_socket() {
+            let fake = FakeCamera::new(|frame, answer| match frame {
+                SET_ZOOM => { answer.reply(frames::ack(1)); }
+                ZOOM_STOP => { answer.reply(frames::ack(2)).reply(frames::complete(2)); }
+                _ => { answer.reply(frames::ack(1)).reply(frames::complete(1)); }
+            });
+            let session = open!(fake, config()).expect("G2");
+            let camera = session.camera::<AnyProfile>(CAMERA).expect("runtime camera");
+            let second = camera.clone();
+            let (first, ()) = together!({
+                wait!(camera.drive_for(&zoom::Tele, INTERVAL)).expect("first")
+            }, {
+                wait_for_reads!(fake, 2);
+                let position = ZoomPosition::new(4096).expect("zoom");
+                wait!(second.zoom().set_position(position)).expect("targeted").detach();
+                wait_for_reads!(fake, 3);
+            });
+            assert_zoom_stopped(&first, DriveStopReason::Expired);
+            assert!(first.replacement_unconfirmed);
+            assert_eq!(fake.writes(), [ZOOM_TELE, SET_ZOOM, ZOOM_STOP]);
+            wait!(session.close()).expect("close");
+        }
+
+        fn independent_axes_keep_their_own_deadlines() {
+            let fake = FakeCamera::acking(1);
+            let session = open!(fake, config()).expect("G2");
+            let camera = session.camera::<PtzOpticsG2>(CAMERA).expect("camera");
+            let second = camera.clone();
+            let (first, other) = together!({
+                wait!(camera.drive_for(&zoom::Tele, INTERVAL)).expect("first")
+            }, {
+                wait_for_reads!(fake, 2);
+                wait!(second.drive_for(&focus::Near, INTERVAL * 2)).expect("other")
+            });
+            assert_zoom_stopped(&first, DriveStopReason::Expired);
+            assert!(!first.replacement_unconfirmed);
+            assert_eq!(other.stop_reason, DriveStopReason::Expired);
+            assert!(matches!(other.halt.expect("focus STOP").focus, HaltOutcome::Applied));
+            assert_eq!(fake.writes(), [ZOOM_TELE, NEAR, ZOOM_STOP, FOCUS_STOP]);
+            wait!(session.close()).expect("close");
+        }
+
+        fn a_delayed_ack_does_not_extend_the_drive_or_establish_application() {
+            let fake = FakeCamera::new(|frame, answer| {
+                if frame == ZOOM_STOP {
+                    answer.reply(frames::ack(2)).reply(frames::complete(2));
+                }
+            });
+            let session = open!(fake, config()).expect("G2");
+            let camera = session.camera::<PtzOpticsG2>(CAMERA).expect("camera");
+            let (report, ()) = together!({
+                wait!(camera.drive_for(&zoom::Tele, INTERVAL)).expect("drive")
+            }, {
+                wait_for_writes!(fake, 1);
+                pause!(Duration::from_millis(100));
+                fake.push(frames::ack(1));
+                wait_for_reads!(fake, 1);
+            });
+            assert_eq!(report.stop_reason, DriveStopReason::Expired);
+            assert!(matches!(report.application, DriveApplication::Unconfirmed));
+            assert!(matches!(report.halt.expect("STOP").zoom, HaltOutcome::Applied));
+            assert_eq!(fake.writes(), [ZOOM_TELE, ZOOM_STOP]);
+            wait!(session.close()).expect("close");
+        }
+
+        fn uncertain_delivery_expedites_the_stop() {
+            let fake = FakeCamera::new(|frame, answer| {
+                if frame == ZOOM_TELE {
+                    answer.fail_send(std::io::Error::other("uncertain datagram").into());
+                } else {
+                    answer.reply(frames::ack(1)).reply(frames::complete(1));
+                }
+            });
+            let config = config().with_tuning(OperationalTuning::new().with_retry_limit(RetryLimit::MIN));
+            let session = open!(fake, config).expect("G2");
+            let camera = session.camera::<AnyProfile>(CAMERA).expect("camera");
+            let started = now!();
+            let report = wait!(camera.drive_for(&zoom::Tele, DriveReport::MAX_DURATION)).expect("drive");
+            assert_eq!(report.stop_reason, DriveStopReason::DriveFailed);
+            assert!(matches!(report.application, DriveApplication::Failed(_)));
+            assert!(report.halt.is_some());
+            assert!(now!() - started < DriveReport::MAX_DURATION);
+            assert_eq!(fake.writes(), [ZOOM_TELE, ZOOM_STOP]);
+            wait!(session.close()).expect("close");
+        }
+
+        fn a_missing_stop_reply_does_not_erase_drive_application() {
+            let fake = FakeCamera::new(|frame, answer| {
+                if frame == ZOOM_TELE {
+                    answer.reply(frames::ack(1)).reply(frames::complete(1));
+                }
+            });
+            let config = config().with_tuning(OperationalTuning::new().with_retry_limit(RetryLimit::MIN));
+            let session = open!(fake, config).expect("G2");
+            let camera = session.camera::<AnyProfile>(CAMERA).expect("runtime camera");
+            let report = wait!(camera.drive_for(&zoom::Tele, INTERVAL)).expect("drive");
+            assert_eq!(report.stop_reason, DriveStopReason::Expired);
+            assert!(matches!(report.application, DriveApplication::Applied));
+            assert!(matches!(report.halt.expect("STOP").zoom, HaltOutcome::Failed(_)));
+            assert_eq!(fake.writes(), [ZOOM_TELE, ZOOM_STOP]);
+            wait!(session.close()).expect("close");
+        }
+    }
+}
+
+#[cfg(any(feature = "runtime-tokio", feature = "runtime-smol"))]
+mod abandonment {
+    use super::*;
+    use grafton_visca::{r#async::Session, runtime::Executor, Error};
+    use grafton_visca_test_support::runtime_matrix;
+    use std::num::NonZeroUsize;
+
+    async fn abandoned_saturated_drive_preserves_failed_stop<E: Executor>(executor: E) {
+        let fake = FakeCamera::new(|frame, answer| {
+            if frame == ZOOM_TELE {
+                answer.reply(frames::ack(1));
+            } else {
+                answer.reply([0x90, 0x60, 0x41, 0xff]);
+            }
+        });
+        let config = config().with_admission_capacity(NonZeroUsize::MIN);
+        let session = Session::open(fake.async_wire(), &config, executor.clone())
+            .await
+            .expect("G2");
+        let camera = session.camera::<PtzOpticsG2>(CAMERA).expect("camera");
+        let mut drive = Box::pin(camera.drive_for(&zoom::Tele, DriveReport::MAX_DURATION));
+        assert!(futures_lite::future::poll_once(&mut drive).await.is_none());
+        fake.wait_for_reads_async(&executor, 1).await;
+        assert!(matches!(
+            camera.zoom().wide().await,
+            Err(Error::RuntimeQueueFull { .. })
+        ));
+        drop(drive);
+        fake.wait_for_writes_async(&executor, 2).await;
+        session.clone().close().await.expect("close");
+        let reports = session.take_drive_reports();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].stop_reason, DriveStopReason::Abandoned);
+        assert!(matches!(
+            reports[0].application,
+            DriveApplication::Unconfirmed
+        ));
+        assert!(matches!(
+            reports[0].halt.as_ref().expect("STOP").zoom,
+            HaltOutcome::Failed(_)
+        ));
+        assert!(session.take_drive_reports().is_empty());
+        assert_eq!(fake.writes(), [ZOOM_TELE, ZOOM_STOP]);
+    }
+
+    runtime_matrix!(abandoned_saturated_drive_preserves_failed_stop);
+}

@@ -167,7 +167,10 @@ mod lowering {
 }
 
 pub use crate::operation_id::OperationId;
-pub use crate::outcome::{CancellationOutcome, HaltOutcome, HaltReport, Settlement};
+pub use crate::outcome::{
+    CancellationOutcome, DriveApplication, DriveReport, DriveStopReason, HaltOutcome, HaltReport,
+    Settlement,
+};
 
 #[cfg(all(test, any(feature = "blocking", feature = "async")))]
 #[test]

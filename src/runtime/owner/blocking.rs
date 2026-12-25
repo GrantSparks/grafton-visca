@@ -124,6 +124,7 @@ impl BlockingOwnerIo {
         use std::task::{Context, Poll, Waker};
         let mut context = Context::from_waker(Waker::noop());
         let read_timeout = state.facts().read_timeout.get();
+        let draining = state.engine.draining_drives;
         // Time this selection has spent reading without data. Like the async
         // read under its timeout, it restarts with every selection.
         let mut idle = Duration::ZERO;
@@ -148,6 +149,9 @@ impl BlockingOwnerIo {
                                 let later_ready = selection
                                     .order()
                                     .skip(position.saturating_add(1))
+                                    .filter(|later| {
+                                        !draining || !matches!(later, Source::Admission)
+                                    })
                                     .any(|later| self.is_ready(receivers, later, selection.timer));
                                 let timeout = if later_ready {
                                     READY_PROBE
@@ -191,7 +195,10 @@ impl BlockingOwnerIo {
                     };
                     event.map_or(Poll::Pending, Poll::Ready)
                 },
-                |source, _| self.try_boundary_lane(receivers, source),
+                |source, _| match source {
+                    BoundarySource::Admission if draining => Poll::Pending,
+                    _ => self.try_boundary_lane(receivers, source),
+                },
             );
             match selected {
                 SelectionPoll::Ready(input) => return input,

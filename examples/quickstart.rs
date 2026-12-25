@@ -1,32 +1,22 @@
 //! Read power and zoom from a PTZOptics G2 over TCP.
 //! Pass `--move` to drive the zoom briefly and then stop it.
 
-use std::{env, io, thread::sleep, time::Duration};
+#[path = "support/drive.rs"]
+mod drive;
+mod support;
+
+use std::{env, io, time::Duration};
 
 use grafton_visca::{
-    blocking::Camera, blocking::CameraSession, profiles::PtzOpticsG2, types::AffectedAxes,
+    blocking::CameraSession, command::zoom, profiles::PtzOpticsG2, types::AffectedAxes,
     types::IdleWait, Error,
 };
-
-/// Attempts a zoom STOP on scope exit. Dropping a drive handle only detaches it.
-struct StopZoomOnExit<'a> {
-    camera: &'a Camera<PtzOpticsG2>,
-}
-
-impl Drop for StopZoomOnExit<'_> {
-    fn drop(&mut self) {
-        // Drop cannot return a STOP error.
-        if let Ok(mut stop) = self.camera.zoom().stop() {
-            let _ = stop.applied();
-        }
-    }
-}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (address, move_camera) = arguments()?;
     let session = CameraSession::<PtzOpticsG2>::connect_tcp(&address)?;
 
-    let result = {
+    let result = (|| {
         let camera = session.camera();
         let power = camera.power().status()?;
         let zoom = camera.zoom().position()?;
@@ -34,20 +24,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("Zoom position: 0x{:04X}", zoom.value());
 
         if move_camera {
-            let _stop_on_exit = StopZoomOnExit { camera };
-            let mut drive = camera.zoom().tele()?;
-            sleep(Duration::from_millis(250));
-            drive.applied()?;
-            camera.zoom().stop()?.applied()?;
+            let report = camera.drive_for(&zoom::Tele, Duration::from_millis(250))?;
+            drive::inspect(report)?;
             camera
                 .motion()
                 .wait_until_idle(IdleWait::new(AffectedAxes::ZOOM, Duration::from_secs(2)))?;
         }
         Ok::<(), Error>(())
-    };
+    })();
 
-    let close = session.close();
-    finish(result, close)?;
+    support::finish_session(result, session.close())?;
     Ok(())
 }
 
@@ -88,15 +74,4 @@ fn arguments() -> Result<(String, bool), io::Error> {
             })?,
         move_camera,
     ))
-}
-
-fn finish<T>(operation: Result<T, Error>, close: Result<(), Error>) -> Result<T, Error> {
-    match (operation, close) {
-        (Ok(value), Ok(())) => Ok(value),
-        (Err(error), Ok(())) | (Ok(_), Err(error)) => Err(error),
-        (Err(operation), Err(close)) => {
-            eprintln!("session close also failed: {close}");
-            Err(operation)
-        }
-    }
 }

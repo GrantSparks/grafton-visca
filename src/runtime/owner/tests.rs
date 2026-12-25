@@ -1813,6 +1813,7 @@ mod metrics {
                 &state.motion,
                 TargetSlot::CAMERA_1,
                 Some(AffectedAxes::PAN_TILT),
+                false,
             )
             .unwrap();
         let _held = joined.join().unwrap();

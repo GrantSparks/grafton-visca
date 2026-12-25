@@ -20,7 +20,12 @@ while a transport close or stream poison that won the race is returned
 unchanged. If sending this call's shutdown signal fails immediately, that error
 is preserved. A panic in the owner or its transport destructor returns
 [`crate::Error::OwnerTerminated`] to all closers unless an earlier terminal
-failure already determined the result."#
+failure already determined the result.
+
+Orderly shutdown expedites outstanding bounded drives and waits for STOP
+outcomes. The close result covers teardown. Inspect each drive's report
+separately, including [abandoned reports](Self::take_drive_reports) on a
+retained clone. Teardown provides no evidence of physical rest."#
     };
     (diagnostics) => {
         r#"Subscribes to the owner's bounded, best-effort diagnostic stream.
@@ -56,8 +61,8 @@ macro_rules! camera_facade {
         /// of any caller waiting on an operation.
         ///
         /// Every clone shares the one owner. Dropping the last handle — session,
-        /// camera, or operation — stops it and releases the transport without sending
-        /// a protocol STOP; [`close`](Self::close) is the explicit teardown barrier.
+        /// camera, or operation — initiates shutdown. Only outstanding bounded
+        /// drives have automatic STOPs. Use [`close`](Self::close) for teardown.
         ///
         #[doc = $session_mode_doc]
         #[derive(Clone)]
@@ -165,6 +170,19 @@ macro_rules! camera_facade {
             /// [`Session`] clones share this one shutdown boundary.
             pub fn shutdown(&self) -> Result<() $($error)*> {
                 self.owner.shutdown()
+            }
+
+            /// Takes completed bounded-drive reports whose callers disappeared.
+            ///
+            /// All views share the queue. It reserves one slot per drive, up to
+            /// the session's combined ordinary and control capacity. New drives
+            /// return [`crate::Error::RuntimeQueueFull`] if all slots are occupied.
+            /// Drain after abandonment to recover STOP failures and free space.
+            /// Calling `session.clone().close()` first waits for outstanding STOPs
+            /// and leaves this session handle available for reading their reports.
+            #[must_use]
+            pub fn take_drive_reports(&self) -> Vec<crate::operation::DriveReport> {
+                self.owner.take_drive_reports()
             }
 
             /// Returns a scalar snapshot of the owner without cloning diagnostics.
@@ -278,6 +296,49 @@ macro_rules! camera_facade {
                 self.core.inquire(inquiry) $($await)*
             }
 
+            /// Drives for 1 ms through 10 s, including time queued, and returns
+            /// separate evidence for movement and the matching STOP or release.
+            ///
+            /// Pass a continuous [`crate::request::DriveCommand`] such as
+            /// [`crate::command::zoom::Tele`]. The owner checks the profile,
+            /// speed and STOP before admission. A rejected submission returns
+            /// an error. After admission inspect [`crate::operation::DriveReport`],
+            /// including the STOP outcome even when the drive failed.
+            ///
+            /// Dropping the async future withdraws pending work or expedites
+            /// cleanup after admission. The session retains abandoned reports
+            /// for [`Session::take_drive_reports`]. A later confirmed movement
+            /// can supersede the drive. An ACK alone cannot retire its STOP.
+            ///
+            /// # Safety
+            ///
+            /// Keep the motion area clear. The duration schedules STOP on the
+            /// owner clock. Transport delays and protocol pacing can delay its
+            /// application. Process exit, a stalled owner runtime, power loss
+            /// or connection failure may prevent it entirely. An applied STOP
+            /// alone cannot establish physical rest.
+            pub $($async)* fn drive_for<D>(
+                &self,
+                drive: &D,
+                duration: std::time::Duration,
+            ) -> Result<crate::operation::DriveReport $($error)*>
+            where
+                D: crate::request::DriveCommand<P>,
+            {
+                let stop = D::LEDGER_ROW.drive_stop().ok_or(crate::Error::FeatureNotSupported {
+                    feature: "matching drive STOP",
+                })?;
+                let tuning = self.core.tuning();
+                let prepared = crate::prepared::prepare_operation(
+                    drive, self.core.registration(), tuning, self.core.class,
+                )?;
+                let halt = crate::prepared::prepare_drive_halt(self.core.registration(), tuning, stop)?;
+                let (claim, admission) = self.core.owner.begin_drive(prepared, halt, duration)?;
+                let report = self.core.owner.observe_drive(admission) $($await)*;
+                claim.complete();
+                report
+            }
+
             /// Submits a typed operation and returns its owner-backed handle once the
             /// owner has admitted it.
             ///
@@ -306,7 +367,7 @@ macro_rules! camera_facade {
         /// The value owns its session, so it is self-sufficient: the connection lives
         /// as long as this camera session (or a [`Camera`] taken out of it) is alive.
         /// Dropping the final owner handle stops the owner and releases the
-        /// transport, but does not emit a protocol STOP. Use [`close`](Self::close)
+        /// transport after any bounded-drive cleanup. Use [`close`](Self::close)
         /// for the explicit teardown that mirrors [`Session::close`].
         pub struct CameraSession<P: CameraProfile = AnyProfile> {
             session: Session,

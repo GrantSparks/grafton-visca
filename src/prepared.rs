@@ -5055,7 +5055,7 @@ pub(crate) fn prepare_halt(
 }
 
 /// A timed drive must be able to stop its own axis before it may be admitted.
-#[cfg(feature = "mcp")]
+#[cfg(any(feature = "async", feature = "blocking"))]
 pub(crate) fn prepare_drive_halt(
     registration: &crate::TargetRegistration,
     tuning: ValidatedTuning,

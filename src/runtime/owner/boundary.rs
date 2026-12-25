@@ -218,7 +218,6 @@ pub(super) type QueuedAdmission<T, R> = (TerminalObserver<T>, flume::Receiver<Re
 
 #[derive(Debug)]
 pub(crate) enum AdmissionReplySink {
-    #[cfg(feature = "mcp")]
     Drive {
         plan: Box<super::drives::DrivePlan>,
         reply: flume::Sender<Result<Admitted, Error>>,
@@ -282,7 +281,6 @@ impl AdmissionReplySink {
     pub(super) fn into_request(self) -> flume::Sender<Result<Admitted, Error>> {
         match self {
             Self::Request(reply) => reply,
-            #[cfg(feature = "mcp")]
             Self::Drive { .. } => panic!("a plain request admission was expected"),
             Self::Operation { .. } => panic!("a plain request admission was expected"),
         }
@@ -293,7 +291,6 @@ impl AdmissionReplySink {
             Self::Request(reply) => {
                 let _ = reply.try_send(Err(error));
             }
-            #[cfg(feature = "mcp")]
             Self::Drive { reply, .. } => {
                 let _ = reply.try_send(Err(error));
             }
@@ -320,7 +317,6 @@ impl BoundaryReply for AdmissionReplySink {
     fn is_disconnected(&self) -> bool {
         match self {
             Self::Request(sender) => sender.is_disconnected(),
-            #[cfg(feature = "mcp")]
             Self::Drive { reply, .. } => reply.is_disconnected(),
             Self::Operation { reply: sender, .. } => sender.is_disconnected(),
         }
@@ -365,7 +361,17 @@ impl AdmissionBoundary {
                 Ok(())
             }
             AdmissionBoundaryClaim::Unbounded | AdmissionBoundaryClaim::Claimed => {
-                BoundaryClaim::ensure_observed(&self.reply, None)
+                BoundaryClaim::ensure_observed(&self.reply, None)?;
+                // A raw reply gate can hold a claimed boundary past the
+                // drive deadline. Claiming cannot extend the movement.
+                if matches!(&self.reply, AdmissionReplySink::Drive { plan, .. } if plan.deadline(now) <= now)
+                {
+                    return Err(AdmissionRejection {
+                        error: Error::admission_timeout(),
+                        record: true,
+                    });
+                }
+                Ok(())
             }
         }
     }
@@ -408,29 +414,15 @@ enum AdmissionBoundaryClaim {
 #[derive(Debug)]
 pub(super) struct BoundaryClaim {
     validity: AdmissionValidity,
-    #[cfg(feature = "mcp")]
-    owned: bool,
 }
 
 impl From<AdmissionValidity> for BoundaryClaim {
     fn from(validity: AdmissionValidity) -> Self {
-        Self {
-            validity,
-            #[cfg(feature = "mcp")]
-            owned: false,
-        }
+        Self { validity }
     }
 }
 
 impl BoundaryClaim {
-    #[cfg(feature = "mcp")]
-    pub(super) fn owned(validity: AdmissionValidity) -> Self {
-        Self {
-            validity,
-            owned: true,
-        }
-    }
-
     pub(super) const fn deadline(&self) -> Instant {
         self.validity.deadline()
     }
@@ -454,13 +446,7 @@ impl BoundaryClaim {
         reply: &impl BoundaryReply,
         now: Instant,
     ) -> Result<crate::runtime::engine::NonZeroDuration, AdmissionRejection> {
-        #[cfg(feature = "mcp")]
-        let check_observer = !self.owned;
-        #[cfg(not(feature = "mcp"))]
-        let check_observer = true;
-        if check_observer {
-            Self::ensure_observed(reply, Some(self))?;
-        }
+        Self::ensure_observed(reply, Some(self))?;
         match self.validity.claim_for_admission(now) {
             AdmissionClaim::Claimed { remaining } => Ok(remaining),
             expired @ (AdmissionClaim::ExpiredHere | AdmissionClaim::ExpiredElsewhere) => {
@@ -618,7 +604,7 @@ impl CancellationBoundary {
                 let _ = reply.try_send(Err(error));
             }
             Self::Halt(halt) => {
-                let _ = halt.reply.try_send(Err(error));
+                halt.reply.fail(error);
             }
         }
     }
@@ -643,7 +629,6 @@ pub(super) enum RetainedBoundary {
 #[derive(Debug)]
 pub(super) enum ControlBoundary {
     /// A drive now needs an immediate STOP. The plan itself carries the flag.
-    #[cfg(feature = "mcp")]
     DriveChanged,
     /// Internal coalesced wake-up for a handle-side rejection that happened
     /// before an admission boundary existed. It uses the existing bounded
@@ -855,8 +840,22 @@ impl OwnerLifecycle {
         motion: &Arc<super::motion::MotionRegistry>,
         target: TargetSlot,
         axes: Option<crate::AffectedAxes>,
+        owner_stop: bool,
     ) -> Result<u64, Error> {
-        let _guard = self.lock_open()?;
+        // A drive transferred its STOP before shutdown. Only this owner-held
+        // work may cross the fence while shutdown is draining.
+        let _guard = if owner_stop {
+            let guard = self.lock_state();
+            if !matches!(
+                *guard,
+                LifecycleState::Open | LifecycleState::ShutdownAccepted
+            ) {
+                return Err(guard.terminal().unwrap_or(Error::RuntimeShutdown));
+            }
+            guard
+        } else {
+            self.lock_open()?
+        };
         let cutoff = self.allocate_order()?;
         // Lock order is ingress -> motion. No other path holds both, and no
         // I/O occurs here: enqueue and settlement commit see one acceptance.
@@ -982,6 +981,7 @@ pub(super) struct OwnerEnds {
 #[derive(Debug, Clone)]
 pub(super) struct OwnerHandleCore {
     pub(super) permits: AdmissionPermitPool,
+    pub(super) drive_reports: super::drives::DriveReports,
     pub(super) admissions: flume::Sender<AdmissionBoundary>,
     admission_rejections: Arc<AdmissionRejectionIngress>,
     pub(super) cancellations: flume::Sender<CancellationBoundary>,
@@ -1021,6 +1021,7 @@ impl OwnerHandleCore {
         (
             Self {
                 permits,
+                drive_reports: super::drives::DriveReports::new(boundary_capacity),
                 admissions: admission_tx,
                 admission_rejections: Arc::clone(&admission_rejections),
                 cancellations: cancellation_tx,
@@ -1182,7 +1183,6 @@ impl OwnerHandleCore {
     }
 
     /// Transfer the prepared STOP atomically with drive admission.
-    #[cfg(feature = "mcp")]
     pub(super) fn enqueue_drive(
         &self,
         request: LaneRequest<CommandOutcome>,

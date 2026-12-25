@@ -47,6 +47,14 @@ pub(super) fn integer(min: impl Serialize, max: impl Serialize) -> Value {
     json!({"type":"integer", "minimum":min, "maximum":max})
 }
 
+pub(super) fn drive_duration() -> Value {
+    use crate::operation::DriveReport;
+    integer(
+        DriveReport::MIN_DURATION.as_millis(),
+        DriveReport::MAX_DURATION.as_millis(),
+    )
+}
+
 fn range<T: Copy + Serialize>(bounds: CapabilityRange<T>) -> Value {
     integer(bounds.min(), bounds.max())
 }

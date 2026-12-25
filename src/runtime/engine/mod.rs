@@ -13,9 +13,7 @@ mod stream;
 mod stream_ledger;
 pub(crate) use lifecycle::*;
 mod drive;
-#[cfg(feature = "mcp")]
 mod motion_writes;
-#[cfg(feature = "mcp")]
 pub(crate) use motion_writes::{MotionWrite, MotionWrites};
 mod types;
 
@@ -628,8 +626,10 @@ pub(crate) struct ProtocolEngine {
 
 #[derive(Debug)]
 pub(crate) struct EngineCore {
-    #[cfg(feature = "mcp")]
     pub(crate) motion_writes: MotionWrites,
+    // After orderly shutdown the owner keeps pumping replies and STOPs
+    // until its existing drives are accounted for. Never start new work.
+    pub(crate) draining_drives: bool,
     policy: ProtocolPolicy,
     targets: PerTarget<TargetState>,
     entries: EntryTable,
@@ -699,8 +699,8 @@ impl ProtocolEngine {
         Ok(Self {
             correlation,
             core: EngineCore {
-                #[cfg(feature = "mcp")]
                 motion_writes: MotionWrites::default(),
+                draining_drives: false,
                 policy,
                 targets: PerTarget::from_fn(|target| TargetState {
                     policy: targets[target],
@@ -1669,7 +1669,7 @@ trait EngineMethods: EngineAccess {
     /// order. With command spacing, the first write's result determines
     /// when the next cancellation can send.
     fn drain_pending_cancellations(&mut self, now: Instant, effects: &mut Decision) {
-        if !matches!(self.session, EngineSession::Running) {
+        if self.draining_drives || !matches!(self.session, EngineSession::Running) {
             return;
         }
         loop {
@@ -1846,6 +1846,9 @@ trait EngineMethods: EngineAccess {
 
     fn dispatch_eligible(&self, id: RequestId, now: Instant, occupancy: &Occupancy) -> bool {
         self.entries.get(&id).is_some_and(|entry| {
+            if self.draining_drives && !entry.request.is_stop() {
+                return false;
+            }
             let target = &self.targets[entry.request.context().target];
             target.pan_tilt_drive_restart_unconfirmed(&entry.request)
                 || (!self.pan_tilt_drive_cancel_pending(entry, occupancy)
@@ -4293,7 +4296,6 @@ trait EngineMethods: EngineAccess {
             )
         }) {
             self.targets[target].drive.retire(id, possibly_applied);
-            #[cfg(feature = "mcp")]
             self.motion_writes.end_attempt(id, possibly_applied);
         }
         self.retire_answers(id, now, effects);
@@ -4937,6 +4939,9 @@ trait EngineMethods: EngineAccess {
             .chain(self.mode().ledger().wake())
             .min();
         for (id, entry) in self.entries.iter() {
+            if self.draining_drives && !entry.request.is_stop() {
+                continue;
+            }
             let candidate = if entry.lifecycle().is_ready() {
                 let target = &self.targets[entry.request.context().target];
                 if target.pan_tilt_drive_restart_unconfirmed(&entry.request) {
@@ -5086,7 +5091,6 @@ trait EngineMethods: EngineAccess {
         let target = context.target;
         let possible = entry.current_attempt_may_have_effect(evidence);
         self.targets[target].drive.retire(id, possible);
-        #[cfg(feature = "mcp")]
         self.motion_writes.end_attempt(id, possible);
         if self.targets[target]
             .pan_tilt_drive_cancel_interval(context)

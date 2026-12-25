@@ -1,10 +1,5 @@
 //! Runtime-neutral async owner actor and its handle over the shared boundary.
 
-#[cfg(feature = "mcp")]
-mod drive;
-#[cfg(feature = "mcp")]
-pub(crate) use drive::DriveStop;
-
 #[cfg(all(test, any(feature = "runtime-tokio", feature = "runtime-smol")))]
 use super::TransmissionMeta;
 use std::{
@@ -100,6 +95,7 @@ where
                         Poll::Ready(None) | Poll::Pending => Poll::Pending,
                     }
                 }
+                BoundarySource::Admission if lanes.draining_drives => Poll::Pending,
                 BoundarySource::Admission => {
                     lanes
                         .admissions
@@ -490,6 +486,7 @@ impl CommandReceipt<AsyncOwnerHandle> {
 /// stream keeps its channel hook across selections; only consuming an item
 /// resets that lane's hook. Ineligible lanes are not polled or dequeued.
 struct ActorLanes {
+    draining_drives: bool,
     shutdown: Pin<Box<RecvStream<'static, ()>>>,
     cancellations: Pin<Box<RecvStream<'static, CancellationBoundary>>>,
     halt_capacity: flume::Sender<()>,
@@ -500,6 +497,7 @@ struct ActorLanes {
 impl ActorLanes {
     fn new(receivers: &BoundaryReceivers) -> Self {
         Self {
+            draining_drives: false,
             shutdown: Box::pin(receivers.shutdown.clone().into_stream()),
             cancellations: Box::pin(receivers.cancellations.clone().into_stream()),
             halt_capacity: receivers.halt_capacity.clone(),
@@ -612,6 +610,7 @@ impl<R: Executor> AsyncOwnerIo<R> {
         let now = Executor::now(runtime.as_ref());
         let read_timeout = state.facts().read_timeout.get();
         let lanes = self.lanes.get_or_insert_with(|| ActorLanes::new(receivers));
+        lanes.draining_drives = state.engine.draining_drives;
 
         let receive = async {
             match selection.receive {

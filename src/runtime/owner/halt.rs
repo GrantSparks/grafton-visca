@@ -1,5 +1,6 @@
 //! One owner halt transaction; STOP slots live only in its bounded report.
-use super::boundary::{AdmissionRejection, BoundaryClaim};
+use super::boundary::{AdmissionRejection, BoundaryClaim, BoundaryReply};
+use super::drives::Cleanup;
 use super::{Effect, EngineTurn, OwnerInputTurn, OwnerState, ReceiptCore, TerminalObserver};
 use crate::{prepared::PreparedHalt, Error, HaltOutcome, HaltReport};
 use std::{collections::VecDeque, time::Instant};
@@ -8,7 +9,7 @@ use std::{collections::VecDeque, time::Instant};
 pub(super) struct HaltBoundary {
     pub(super) prepared: PreparedHalt,
     pub(super) claim: BoundaryClaim,
-    pub(super) reply: flume::Sender<Result<HaltReceipt, Error>>,
+    pub(super) reply: HaltReply,
 }
 
 impl HaltBoundary {
@@ -22,7 +23,51 @@ impl HaltBoundary {
                 );
             }
         }
-        let _ = self.reply.try_send(Err(rejection.error));
+        self.reply.fail(rejection.error);
+    }
+}
+
+/// Explicit halts return receipts to callers. An owner-managed drive keeps
+/// the same receipt on the owner, including during shutdown.
+#[derive(Debug)]
+pub(super) enum HaltReply {
+    Caller(flume::Sender<Result<HaltReceipt, Error>>),
+    Drive(Box<Cleanup>),
+}
+
+impl From<flume::Sender<Result<HaltReceipt, Error>>> for HaltReply {
+    fn from(sender: flume::Sender<Result<HaltReceipt, Error>>) -> Self {
+        Self::Caller(sender)
+    }
+}
+
+impl BoundaryReply for HaltReply {
+    fn is_disconnected(&self) -> bool {
+        matches!(self, Self::Caller(reply) if reply.is_disconnected())
+    }
+}
+
+impl HaltReply {
+    pub(super) fn is_owned(&self) -> bool {
+        matches!(self, Self::Drive(_))
+    }
+
+    pub(super) fn fail(self, error: Error) {
+        match self {
+            Self::Caller(reply) => {
+                let _ = reply.try_send(Err(error));
+            }
+            Self::Drive(cleanup) => cleanup.finish(HaltOutcome::Failed(error)),
+        }
+    }
+
+    pub(super) fn admitted(self, owner: &mut OwnerState, receipt: HaltReceipt) {
+        match self {
+            Self::Caller(reply) => {
+                let _ = reply.try_send(Ok(receipt));
+            }
+            Self::Drive(cleanup) => cleanup.admitted(owner, receipt),
+        }
     }
 }
 

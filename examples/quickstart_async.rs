@@ -9,15 +9,16 @@
 //! cargo run --example quickstart_async --features runtime-tokio -- 192.0.2.10 --move
 //! ```
 
+#[path = "support/drive.rs"]
+mod drive;
 mod support;
 
-use std::{env, io};
+use std::{env, io, time::Duration};
 
 use grafton_visca::{
-    profiles::PtzOpticsG2, r#async::CameraSession, runtime::TokioRuntime, types::AffectedAxes,
-    types::IdleWait, Error,
+    command::zoom, profiles::PtzOpticsG2, r#async::CameraSession, runtime::TokioRuntime,
+    types::AffectedAxes, types::IdleWait, Error,
 };
-use tokio::time::{sleep, Duration};
 
 use support::finish_session;
 
@@ -91,32 +92,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         if args.move_camera {
             println!("Running short zoom movement.");
-            let start_result = match camera.zoom().tele().await {
-                Ok(mut operation) => operation.applied().await,
-                Err(error) => Err(error),
-            };
-            if start_result.is_ok() {
-                sleep(Duration::from_millis(250)).await;
-            }
-
-            // Once movement starts, always attempt STOP before propagating
-            // its result or waiting for the axis to become idle.
-            let stop_result = match camera.zoom().stop().await {
-                Ok(mut operation) => operation.applied().await,
-                Err(error) => Err(error),
-            };
-            if start_result.is_err() {
-                if let Err(error) = &stop_result {
-                    eprintln!("The safety STOP also failed: {error}");
-                }
-            }
-            start_result?;
-            stop_result?;
+            let report = camera
+                .drive_for(&zoom::Tele, Duration::from_millis(250))
+                .await?;
+            drive::inspect(report)?;
             camera
                 .motion()
                 .wait_until_idle(IdleWait::new(AffectedAxes::ZOOM, Duration::from_secs(2)))
                 .await?;
-            println!("Zoom stopped.");
+            println!("Zoom idle check passed.");
         } else {
             println!("No movement requested. Pass --move to run a short zoom command.");
         }

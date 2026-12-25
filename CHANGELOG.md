@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Blocking and async cameras now accept typed, bounded movements through
+  `Camera::drive_for`. The session owner schedules the matching STOP or
+  release, including on caller loss and orderly shutdown. Inspect separate
+  movement and STOP evidence in `operation::DriveReport`. Recover abandoned
+  reports with `Session::take_drive_reports`. MCP uses the same owner and
+  duration limits. Ordinary operation handles still detach on drop (#1164).
+
 ### Changed
 
 - CI and publication now use `actions/checkout` v7.0.1, and CI uploads artifacts

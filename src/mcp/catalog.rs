@@ -287,12 +287,7 @@ impl Row {
 
     /// Required STOP for continuous movement, including a held button.
     pub fn drive(&self) -> Option<StopCommand> {
-        let command = *self.commands.first()?;
-        if command.is_pan_tilt_drive() && !command.classification().is_stop() {
-            Some(StopCommand::PanTiltStop)
-        } else {
-            crate::runtime::engine::DriveFamily::for_command(command).map(|family| family.stop())
-        }
+        self.commands.first()?.drive_stop()
     }
 
     pub fn parameters(&self, reg: &TargetRegistration) -> Object {
