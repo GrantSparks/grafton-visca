@@ -1,5 +1,6 @@
 //! Private native entry points. The public API is defined in grafton_visca.
 
+mod asynchronous;
 mod blocking;
 mod connection;
 mod error;
@@ -21,6 +22,12 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("RUST_COMPILER", env!("VISCA_RUSTC"))?;
     module.add("NativeError", module.py().get_type::<error::NativeError>())?;
     module.add_function(wrap_pyfunction!(profiles::registry, module)?)?;
+    asynchronous::configure_runtime();
+    module.add_function(wrap_pyfunction!(asynchronous::connect_async, module)?)?;
+    module.add_class::<asynchronous::AsyncSession>()?;
+    module.add_class::<asynchronous::AsyncCamera>()?;
+    module.add_class::<asynchronous::AsyncApplied>()?;
+    module.add_class::<asynchronous::AsyncTargetedReceipt>()?;
     module.add_class::<blocking::Session>()?;
     module.add_class::<blocking::Camera>()?;
     module.add_class::<blocking::Applied>()?;

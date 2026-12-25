@@ -4,7 +4,7 @@ import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
-from peer import BUDGET, FOCUS, FR7, G2, PAN, POWER, ZOOM, Peer, standard
+from peer import BUDGET, FOCUS, FR7, G2, PAN, POWER, ZOOM, Peer, addressed, standard
 
 from grafton_visca import (
     RUST_BUILD,
@@ -27,13 +27,6 @@ from grafton_visca import (
     ZoomPosition,
     _native,
 )
-
-
-def addressed(frame):
-    address = frame[0] & 7
-    if frame[1:] != ZOOM[1:]:
-        raise AssertionError(f"Unexpected serial frame {frame}")
-    return (bytes([0x80 + 16 * address, 0x50, address, 0, 0, 0, 0xFF]),)
 
 
 class RegistryTests(unittest.TestCase):

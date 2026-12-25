@@ -84,23 +84,8 @@ impl<K: Kind> Receipt<K> {
     }
 }
 
-macro_rules! receipt {
-    ($name:ident, $kind:ty) => {
-        #[pyclass(frozen, module = "grafton_visca._native")]
-        pub struct $name(Receipt<$kind>);
-
-        impl From<blocking::Operation<$kind>> for $name {
-            fn from(operation: blocking::Operation<$kind>) -> Self {
-                Self(Receipt {
-                    id: operation.id().to_string(),
-                    operation: Mutex::new(operation),
-                })
-            }
-        }
-    };
-}
-receipt!(Applied, AppliedOnly);
-receipt!(TargetedReceipt, Targeted);
+crate::methods::receipt!(Applied, AppliedOnly, blocking, Mutex::new);
+crate::methods::receipt!(TargetedReceipt, Targeted, blocking, Mutex::new);
 
 crate::methods::camera_methods!(Camera, Applied, TargetedReceipt, [], []);
 crate::methods::receipts!(Applied, TargetedReceipt, [], []);

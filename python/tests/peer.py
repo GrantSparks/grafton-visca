@@ -59,6 +59,13 @@ def standard(frame: bytes) -> tuple[bytes, ...]:
     return ACK, COMPLETE
 
 
+def addressed(frame):
+    address = frame[0] & 7
+    if frame[1:] != ZOOM[1:]:
+        raise AssertionError(f"Unexpected serial frame {frame}")
+    return (bytes([0x80 + 16 * address, 0x50, address, 0, 0, 0, 0xFF]),)
+
+
 class Transcript:
     def __init__(self):
         self.writes = []

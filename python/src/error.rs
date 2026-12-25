@@ -36,7 +36,27 @@ pub fn evidence(error: &Error) -> Value {
             details["operation_id"] = json!(operation);
             details["cause"] = evidence(source);
         }
-        Error::CancellationObservationFailed { source, .. } => {
+        Error::CancellationObservationFailed { source, .. }
+        | Error::CommandFailedAfterAck { source, .. }
+        | Error::RequestUnconfirmed { source, .. }
+        | Error::WithContext { source, .. } => {
+            details["cause"] = evidence(source);
+        }
+        Error::InquiryFailed { source, .. } => {
+            // Shutdown interrupts live inquiries through the inquiry wrapper.
+            // Preserve both the terminal evidence and the deliberate close.
+            if matches!(source.as_ref(), Error::RuntimeShutdown) {
+                details["reason"] = json!("closed");
+            }
+            details["cause"] = evidence(source);
+        }
+        Error::ConnectionClosed {
+            source: Some(source),
+            ..
+        }
+        | Error::TransportError { source, .. }
+        | Error::StreamPoisoned { source, .. }
+        | Error::TransmissionNotSent { source, .. } => {
             details["cause"] = evidence(source);
         }
         Error::CancellationNotSupported => details["reason"] = json!("cancel_unsupported"),

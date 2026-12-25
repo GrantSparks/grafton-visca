@@ -113,3 +113,55 @@ an applied-only receipt. For an emergency halt call
 Inspect `pan_tilt`, `zoom` and `focus` in the resulting `HaltReport` even
 after one success. A failed axis retains its own `failure`. An unsupported
 axis may need separate intervention. Verify rest independently.
+
+## Asyncio and cancellation
+
+Use the application's running loop. The paired [camera example](examples/multi_camera.py)
+opens two connections and reads them concurrently.
+
+```python
+import asyncio
+from grafton_visca import AsyncCamera, Profile
+
+async def zoom_positions(left: str, right: str):
+    profile = Profile.get("ptzoptics_g2")
+    async with (
+        AsyncCamera.tcp(left, profile=profile) as a,
+        AsyncCamera.tcp(right, profile=profile) as b,
+    ):
+        return await asyncio.gather(a.zoom.position(), b.zoom.position())
+```
+
+`AsyncCamera.udp`, `AsyncCamera.serial` and `AsyncSerialBus.open` take
+the same options as their blocking equivalents. Use a connection plan once,
+either with `async with` or with `camera = await AsyncCamera.tcp(...)` and
+`await camera.aclose()` in a `finally` block. Sessions and their views and
+receipts belong to the loop that opened them. Cross-loop calls raise
+`LoopMismatch`. A later `asyncio.run` can open fresh connections. Each
+connection has its own owner on one shared, bounded Tokio runtime.
+
+Await each submission, then keep its receipt. Cancelling a task before it
+starts makes no request. Once submission starts, the owner can admit the
+move even if the caller never receives a receipt. To retain a handle across
+cancellation, keep a strong reference to the submission task and shield
+that **ordinary targeted submission**.
+
+```python
+submission = asyncio.create_task(camera.pan_tilt.home())
+try:
+    move = await asyncio.shield(submission)
+except asyncio.CancelledError:
+    move = await submission
+    # Hand the receipt to the application's recovery path before propagating.
+    pending_moves[move.id] = move
+    raise
+```
+
+If admission is uncertain and no receipt survived, use a fresh inquiry or
+an urgent `await camera.motion.stop_all()` and check each outcome. Never
+repeat a move to get its receipt. Cancelling `await move.applied()` or
+`await move.settled()` raises `asyncio.CancelledError` and releases the
+waiter. The same receipt can wait again or request protocol cancellation
+with `await move.cancel()`. A second simultaneous waiter fails immediately.
+An issued protocol cancellation can still take effect after its observer
+is cancelled. Other inquiries and urgent stops can proceed independently.

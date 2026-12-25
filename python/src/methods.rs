@@ -118,6 +118,23 @@ macro_rules! camera_methods {
 }
 pub(crate) use camera_methods;
 
+macro_rules! receipt {
+    ($name:ident, $kind:ty, $mode:ident, $lock:expr) => {
+        #[pyclass(frozen, module = "grafton_visca._native")]
+        pub struct $name(Receipt<$kind>);
+
+        impl From<$mode::Operation<$kind>> for $name {
+            fn from(operation: $mode::Operation<$kind>) -> Self {
+                Self(Receipt {
+                    id: operation.id().to_string(),
+                    operation: ($lock)(operation),
+                })
+            }
+        }
+    };
+}
+pub(crate) use receipt;
+
 macro_rules! receipt_methods {
     ($name:ident, [$($task:tt)*], [$($wait:tt)*], $($extra:tt)*) => {
         #[pymethods]

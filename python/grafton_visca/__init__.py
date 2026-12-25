@@ -1,5 +1,19 @@
 """Native VISCA camera sessions. Profile discovery is entirely offline."""
 
+from ._async import (
+    AsyncAppliedOperation,
+    AsyncCamera,
+    AsyncConnection,
+    AsyncFocus,
+    AsyncMotion,
+    AsyncPanTilt,
+    AsyncPower,
+    AsyncPresets,
+    AsyncSerialBus,
+    AsyncTargetedOperation,
+    AsyncZoom,
+    LoopMismatch,
+)
 from ._blocking import (
     AppliedOperation,
     Camera,
@@ -59,6 +73,17 @@ from ._values import Axes, FocusPosition, PanTiltPosition, PowerStatus, ZoomPosi
 __all__ = [
     "RUST_BUILD",
     "AppliedOperation",
+    "AsyncAppliedOperation",
+    "AsyncCamera",
+    "AsyncConnection",
+    "AsyncFocus",
+    "AsyncMotion",
+    "AsyncPanTilt",
+    "AsyncPower",
+    "AsyncPresets",
+    "AsyncSerialBus",
+    "AsyncTargetedOperation",
+    "AsyncZoom",
     "Axes",
     "Camera",
     "CancellationNotSupported",
@@ -76,6 +101,7 @@ __all__ = [
     "HaltOutcome",
     "HaltReport",
     "HaltStatus",
+    "LoopMismatch",
     "Motion",
     "Mount",
     "MovementTolerance",
