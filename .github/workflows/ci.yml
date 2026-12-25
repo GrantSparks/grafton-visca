@@ -462,14 +462,20 @@ jobs:
       # The integration binary also exercises Winsock UDP recovery for both
       # runtimes. The Linux legs cover OS-independent targets, including
       # compile contracts, doctests and allocation tests.
-      - shell: bash
+      - name: Rust serial tests and platform wheel
+        shell: bash
         run: |
           set -euo pipefail
           source .github/scripts/engine-model-tests.sh
           read -r -a skips <<<"$(engine_model_skip_args)"
-          cargo test --no-default-features --features transport-serial,runtime-tokio,runtime-smol --lib --test integration -- "${skips[@]}"
-      - name: Platform wheel and serial dependencies
-        run: python python/scripts/check_wheel.py --ci
+          # Prepare Python during compilation. Cargo releases the shared target
+          # lock when the Rust tests start, so the wheel can build alongside them.
+          cargo test --no-default-features --features transport-serial,runtime-tokio,runtime-smol --lib --test integration -- "${skips[@]}" &
+          rust_tests=$!
+          wheel_status=0
+          python python/scripts/check_wheel.py --ci || wheel_status=$?
+          wait "$rust_tests"
+          exit "$wheel_status"
 
   macos:
     name: macOS check
