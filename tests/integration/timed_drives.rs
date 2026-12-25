@@ -175,6 +175,10 @@ mod deadlines {
                     };
                     holds.push((hold.expect("drive admitted"), cleanup));
                     wait_for_reads!(fake, 2 * holds.len());
+                    // The wire records a read before the owner processes it.
+                    // Cross the owner boundary before reusing the sole slot.
+                    let metrics = wait!(session.metrics()).expect("owner turn");
+                    assert_eq!(metrics.terminal, holds.len() as u64);
                 }
                 let querying = camera.clone();
                 let (inquiry, ()) = together!({
