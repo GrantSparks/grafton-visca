@@ -7,15 +7,15 @@ use super::{
         AdmissionExpiry, AdmissionValidity, ControlBoundary, OwnerHandleCore, QueuedAdmission,
     },
     diagnostics,
-    halt::{self, HaltBoundary, HaltReceipt, HaltReply},
+    halt::{self, HaltBoundary},
     normalize_command_outcome,
     receipt::observer_deadline,
     Admitted, CommandOutcome, OwnerState, ReceiptCore, RequestId, RuntimeOutcome,
 };
 use crate::{
     completion::AppliedOnly,
-    operation::{DriveApplication, DriveReport, DriveStopReason},
-    prepared::{PreparedHalt, PreparedOperation},
+    operation::{DriveApplication, DriveCleanup, DriveReport, DriveStopReason},
+    prepared::{PreparedDriveStop, PreparedOperation},
     runtime::engine::{EncodedMessage, MotionWrite, MotionWrites},
     AffectedAxes, Certainty, Error, FailureStage, HaltOutcome, HaltReport, Result,
 };
@@ -212,7 +212,7 @@ impl OwnerHandleCore {
     pub(super) fn begin_drive(
         &self,
         prepared: PreparedOperation<AppliedOnly>,
-        halt: PreparedHalt,
+        halt: PreparedDriveStop,
         duration: Duration,
         now: Instant,
     ) -> Result<(DriveClaim<'_>, DriveAdmission)> {
@@ -223,24 +223,34 @@ impl OwnerHandleCore {
         }
         let expires = observer_deadline(now, duration)?;
         prepared.admit_with(|request, motion, _, timeouts| {
-            if halt.target != request.context().target || halt.axes != Some(motion.axes) {
+            if halt.request.context().target != request.context().target
+                || halt.command.axes() != motion.axes
+            {
                 return Err(Error::InvalidRequest {
                     reason: "Drive and STOP must match".into(),
                 });
             }
             let deadline = observer_deadline(now, timeouts.applied)?.min(expires);
+            let target = request.context().target;
+            let rejected = |error: &Error| {
+                self.record_pre_admission_rejection(target, request.lane(), error);
+            };
+            let delivery = self.drive_reports.reserve().inspect_err(rejected)?;
+            let permit = self.permits.reserve_cleanup(target).inspect_err(rejected)?;
             let signal = Arc::new(AtomicU8::new(RUNNING));
             let (end, receiver) = flume::bounded(1);
             let plan = DrivePlan {
-                halt,
+                permit,
                 evidence: Evidence {
                     end,
-                    delivery: self.drive_reports.reserve()?,
+                    delivery,
                     axis: motion.axes,
+                    cleanup: halt.command.cleanup(),
                     duration,
                     application: DriveApplication::Unconfirmed,
                     replacement_unconfirmed: false,
                 },
+                halt,
                 expires,
                 signal: signal.clone(),
                 written: None,
@@ -268,6 +278,7 @@ struct Evidence {
     end: flume::Sender<DriveDelivery>,
     delivery: DriveDelivery,
     axis: AffectedAxes,
+    cleanup: DriveCleanup,
     duration: Duration,
     application: DriveApplication,
     replacement_unconfirmed: bool,
@@ -282,24 +293,15 @@ impl Evidence {
         halt: Option<HaltOutcome>,
     ) {
         let halt = halt.map(|outcome| {
-            let mut report = HaltReport::new(
-                HaltOutcome::NotRequested,
-                HaltOutcome::NotRequested,
-                HaltOutcome::NotRequested,
-            );
-            if self.axis == AffectedAxes::PAN_TILT {
-                report.pan_tilt = outcome;
-            } else if self.axis == AffectedAxes::ZOOM {
-                report.zoom = outcome;
-            } else {
-                report.focus = outcome;
-            }
-            report
+            let mut actions = std::array::from_fn(|_| HaltOutcome::NotRequested);
+            actions[self.cleanup.slot()] = outcome;
+            HaltReport::from_stops(actions)
         });
         self.delivery.report = Some(DriveReport {
             id: diagnostics::id(id),
             target: target.individual_camera(),
             axes: self.axis,
+            cleanup: self.cleanup,
             duration: self.duration,
             application: self.application,
             stop_reason,
@@ -312,7 +314,8 @@ impl Evidence {
 
 #[derive(Debug)]
 pub(crate) struct DrivePlan {
-    halt: PreparedHalt,
+    permit: super::AdmissionPermit,
+    halt: PreparedDriveStop,
     evidence: Evidence,
     expires: Instant,
     signal: Arc<AtomicU8>,
@@ -321,6 +324,14 @@ pub(crate) struct DrivePlan {
 }
 
 impl DrivePlan {
+    /// A plan that never handed its permit to a STOP must return it before
+    /// publishing the report. The recipient can immediately start another drive.
+    fn finish(self, id: RequestId, reason: DriveStopReason, halt: Option<HaltOutcome>) {
+        drop(self.permit);
+        self.evidence
+            .finish(id, self.halt.request.context().target, reason, halt);
+    }
+
     fn reason(&self) -> DriveStopReason {
         match self.signal.load(Ordering::Acquire) {
             ABANDONED => DriveStopReason::Abandoned,
@@ -344,16 +355,12 @@ impl DrivePlan {
         self.written.as_ref().or_else(|| writes.latest(id))
     }
 
-    fn stop_wire(&self) -> Option<&Arc<EncodedMessage>> {
-        self.halt
-            .requests
-            .iter()
-            .flatten()
-            .find_map(|request| request.as_ref().ok().map(|stop| stop.request.wire()))
-    }
-
     fn can_replace(&self, write: &MotionWrite) -> bool {
-        write.replaces(self.halt.target, self.evidence.axis, self.stop_wire())
+        write.replaces(
+            self.halt.request.context().target,
+            self.evidence.axis,
+            self.halt.request.wire(),
+        )
     }
 }
 
@@ -362,7 +369,7 @@ impl DrivePlan {
 pub(super) struct Cleanup {
     id: RequestId,
     write: MotionWrite,
-    stop: Option<Arc<EncodedMessage>>,
+    stop: Arc<EncodedMessage>,
     evidence: Evidence,
     reason: DriveStopReason,
 }
@@ -373,22 +380,24 @@ impl Cleanup {
             .finish(self.id, self.write.target, self.reason, Some(outcome));
     }
 
-    pub(super) fn admitted(self: Box<Self>, owner: &mut OwnerState, receipt: HaltReceipt) {
-        match receipt.slots.into_iter().flatten().next() {
-            Some(Ok(stop)) => {
+    pub(super) fn admitted(
+        self: Box<Self>,
+        owner: &mut OwnerState,
+        stop: Result<ReceiptCore>,
+        deadline: Instant,
+    ) {
+        match stop {
+            Ok(stop) => {
                 owner.stopping.insert(
                     self.id,
                     Stopping {
                         cleanup: self,
                         stop,
-                        deadline: receipt.deadline,
+                        deadline,
                     },
                 );
             }
-            Some(Err(error)) => self.finish(HaltOutcome::Failed(error)),
-            None => self.finish(HaltOutcome::Failed(Error::FeatureNotSupported {
-                feature: "matching drive STOP",
-            })),
+            Err(error) => self.finish(HaltOutcome::Failed(error)),
         }
     }
 }
@@ -430,8 +439,7 @@ impl OwnerState {
                 // No attempt survived rejection, including retries. This
                 // drive must not stop a previously active one.
                 if let Some(plan) = self.drives.remove(&id) {
-                    plan.evidence
-                        .finish(id, plan.halt.target, DriveStopReason::NotStarted, None);
+                    plan.finish(id, DriveStopReason::NotStarted, None);
                 }
                 return;
             }
@@ -457,8 +465,7 @@ impl OwnerState {
             }
             older && applied
         }) {
-            plan.evidence
-                .finish(other, plan.halt.target, DriveStopReason::Superseded, None);
+            plan.finish(other, DriveStopReason::Superseded, None);
         }
         // A replacement may complete while an expired drive's STOP is
         // queued behind another command. Disarm it before the final write
@@ -473,11 +480,7 @@ impl OwnerState {
                 };
                 if stop == id
                     || cleanup.write.transmission >= write.transmission
-                    || !write.replaces(
-                        cleanup.write.target,
-                        cleanup.evidence.axis,
-                        cleanup.stop.as_ref(),
-                    )
+                    || !write.replaces(cleanup.write.target, cleanup.evidence.axis, &cleanup.stop)
                 {
                     return false;
                 }
@@ -533,22 +536,20 @@ impl OwnerState {
             pending.cleanup.finish(halt::outcome(applied));
         }
         if let Err(error) = progress {
-            for (id, plan) in std::mem::take(&mut self.drives) {
-                let mut evidence = plan.evidence;
+            for (id, mut plan) in std::mem::take(&mut self.drives) {
                 let written =
                     plan.written.is_some() || self.engine.motion_writes.latest(id).is_some();
-                if matches!(evidence.application, DriveApplication::Unconfirmed) {
-                    evidence.application = DriveApplication::Failed(error.clone());
+                if matches!(plan.evidence.application, DriveApplication::Unconfirmed) {
+                    plan.evidence.application = DriveApplication::Failed(error.clone());
                 }
                 if written {
-                    evidence.finish(
+                    plan.finish(
                         id,
-                        plan.halt.target,
                         DriveStopReason::DriveFailed,
                         Some(HaltOutcome::Failed(error.clone())),
                     );
                 } else {
-                    evidence.finish(id, plan.halt.target, DriveStopReason::NotStarted, None);
+                    plan.finish(id, DriveStopReason::NotStarted, None);
                 }
             }
         }
@@ -566,8 +567,7 @@ impl OwnerState {
             let Some(write) = plan.latest(id, &self.engine.motion_writes).cloned() else {
                 let error = Error::timeout(FailureStage::Terminal, Certainty::FailedConclusively);
                 plan.evidence.application = DriveApplication::Failed(error);
-                plan.evidence
-                    .finish(id, plan.halt.target, DriveStopReason::NotStarted, None);
+                plan.finish(id, DriveStopReason::NotStarted, None);
                 continue;
             };
             plan.evidence.replacement_unconfirmed |=
@@ -577,22 +577,24 @@ impl OwnerState {
             let cleanup = Box::new(Cleanup {
                 id,
                 write,
-                stop: plan.stop_wire().cloned(),
+                stop: Arc::clone(plan.halt.request.wire()),
                 reason: plan.reason(),
                 evidence: plan.evidence,
             });
             let deadline = match observer_deadline(now, plan.halt.budget) {
                 Ok(deadline) => deadline,
                 Err(error) => {
+                    drop(plan.permit);
                     cleanup.finish(HaltOutcome::Failed(error));
                     continue;
                 }
             };
-            return Some(HaltBoundary {
-                prepared: plan.halt,
-                claim: AdmissionValidity::until(deadline).into(),
-                reply: HaltReply::Drive(cleanup),
-            });
+            return Some(HaltBoundary::drive(
+                plan.halt,
+                AdmissionValidity::until(deadline).into(),
+                plan.permit,
+                cleanup,
+            ));
         }
         None
     }

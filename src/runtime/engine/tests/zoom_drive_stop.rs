@@ -110,7 +110,7 @@ fn halt_resolves_the_drive_present_at_dispatch_and_pins_the_wire_across_retry() 
     finish_command(&mut engine, 4, start);
     assert!(!engine.targets[TargetSlot::CAMERA_1]
         .drive
-        .use_alternate(crate::AffectedAxes::ZOOM));
+        .high_resolution_zoom());
 
     let retried = engine.advance(retry_at);
     let (_, written, payload) = request_transmit(&retried);

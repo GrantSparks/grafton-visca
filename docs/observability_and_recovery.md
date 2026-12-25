@@ -714,26 +714,38 @@ fixed; the remaining four are caller-tunable bounds:
 | Diagnostic subscribers | 4 | no |
 | Events per diagnostic subscriber | 128 | no |
 | Frames per receive batch | 64 | no |
-| Admitted request lifecycle entries (pending or active) | `SessionConfig::admission_capacity()` (64 by default) for ordinary work, plus each camera's control reserve (one slot per supported typed STOP, at most three) | yes — `SessionConfig::with_admission_capacity()`; the reserve is set by each profile |
+| Caller admission and retained drive reports | Each has a session limit of ordinary capacity (64 by default) plus all cameras' control reserves | `SessionConfig::with_admission_capacity()` sets ordinary capacity |
+| Protected drive cleanups per target | Ordinary capacity plus that camera's control reserve | Derived from capacity and profile |
 | Owner transport-read scratch / largest copied read | see below | yes — `BufferConfig::recv_buffer_size` |
 | Single framed response | see below | yes — `BufferConfig::recv_buffer_size` |
 | Stream input retained between reads | 8192 by default (the framer also holds one more read) | yes — `BufferConfig::max_buffer_size` |
 
 Admission capacity is fixed when the session opens. The owner releases the
 admission slot when the request reaches terminal. Ambiguity holds have a
-separate bound of 20 per target. Capacity defaults to 64 and callers can
-choose any nonzero value below `usize::MAX` with
-`SessionConfig::with_admission_capacity()`.
+separate bound of 20 per target. Opening a session rejects nonzero capacities
+that would overflow channel bookkeeping or the stream ledger bound.
 
-The capacity bounds ordinary work. Each registered camera also reserves one
-admission slot per typed STOP its profile supports — pan/tilt, zoom, and focus,
-so at most three — and only an urgent typed STOP may use those slots. A STOP
+Each camera reserves one urgent slot per independent path, up to four.
+Pan/tilt and zoom each use one. Both zoom encodings share the zoom slot.
+Manual focus STOP and Push AF release use separate slots. A caller's STOP
 takes its camera's reserve first and an ordinary slot only when the reserve is
 held, so queued ordinary work cannot lock a STOP out, and one camera's stops
 cannot use another camera's reserve. When a camera's reserve and the ordinary
 budget are both full, the STOP fails with `Error::ControlReserveExhausted`
 (D26, #778). An admitted STOP still waits for protocol pacing, socket
 availability, and in-progress writes.
+
+A bounded drive reserves one session report slot and one protected cleanup
+slot on its target before movement. That permit passes to the matching STOP
+or release and lasts until the request ends. A drive retired without a STOP
+returns it immediately. Caller traffic cannot spend these permits. They are
+separate from the `control_reserve_admitted` count. At most twice the sum of
+ordinary capacity and the target's reserve can enter that target's engine
+at once. For one FR7 at capacity one, five reports may be outstanding and
+five cleanup permits are available. A camera with three STOP paths at the
+same capacity has four of each. A full report or cleanup budget rejects
+new drives with `RuntimeQueueFull` before movement. Drain retained reports
+with `Session::take_drive_reports` or accept claimed deliveries with `take()`.
 
 `OwnerLimits` fixes the 4096-byte receive scratch and the owner collection
 bounds. The production adapter sizes transport buffers from

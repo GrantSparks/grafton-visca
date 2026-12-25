@@ -64,7 +64,8 @@ The following boundaries are release gates:
   admitted requests, unpaid stream replies and reply-skew holds. The reservation
   union and ledger settlement sets stay inline; declarations are never merged
   through overlap. Stream ledger rows are bounded by `5A + 76` per target,
-  where `A` includes that target's control reserve. New declaration admission
+  where `A` includes ordinary capacity, the target's control reserve and
+  its protected drive cleanup slots. New declaration admission
   fails before allocation when its fixed reservation set is full.
 * Lifecycle storage is bounded by owner admission, completion observers,
   cancellation waiters, and bounded diagnostic staging and subscriber queues.

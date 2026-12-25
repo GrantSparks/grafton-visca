@@ -706,7 +706,7 @@ pub enum Error {
     /// ordinary admission was full too (D26, #778).
     ///
     /// Each registered camera has a small admission reserve, one slot per
-    /// typed STOP its profile supports, that ordinary work cannot use. This is
+    /// independent STOP path, that ordinary work cannot use. This is
     /// returned only when that reserve is already held by earlier stops and
     /// no ordinary slot is free either. Back off briefly; an earlier stop for
     /// the same camera is still pending.

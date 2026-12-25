@@ -699,9 +699,9 @@ fn prepare_drive(
     let Some(family) = DriveFamily::classify(wire.as_bytes(), address) else {
         return Ok(wire);
     };
-    // Do not reinterpret bytes for profiles without this alternate STOP.
+    // Only profiles with multiple cleanup actions on this axis need history.
     if family
-        .alternate_stop()
+        .tracking_path()
         .validate(registration.profile())
         .is_err()
     {
@@ -709,7 +709,7 @@ fn prepare_drive(
     }
     if reply_shape != CommandReply::AckThenCompletion {
         // Keep the existing raw reply contract. Only ACK-bearing focus
-        // commands participate in the alternate release selection.
+        // commands participate in the independent focus obligations.
         if family.axis() == AffectedAxes::FOCUS {
             return Ok(wire);
         }
@@ -5036,13 +5036,22 @@ impl From<RuntimeRequest> for PreparedStop {
     }
 }
 
-/// Three independent typed STOPs, lowered before entering the owner boundary.
+/// Independently admissible paths, in the order of `StopPaths::rows`.
 #[cfg(any(feature = "async", feature = "blocking"))]
 #[derive(Debug)]
 pub(crate) struct PreparedHalt {
     pub(crate) target: TargetSlot,
     pub(crate) axes: Option<AffectedAxes>,
-    pub(crate) requests: [Option<Result<PreparedStop>>; 3],
+    pub(crate) requests: [Option<Result<PreparedStop>>; 4],
+    pub(crate) budget: Duration,
+}
+
+/// A drive owns exactly one fully validated STOP, never a set of alternatives.
+#[cfg(any(feature = "async", feature = "blocking"))]
+#[derive(Debug)]
+pub(crate) struct PreparedDriveStop {
+    pub(crate) command: crate::command::semantics::StopCommand,
+    pub(crate) request: LaneRequest<CommandOutcome>,
     pub(crate) budget: Duration,
 }
 
@@ -5051,7 +5060,41 @@ pub(crate) fn prepare_halt(
     registration: &crate::TargetRegistration,
     tuning: ValidatedTuning,
 ) -> PreparedHalt {
-    prepare_halt_for(registration, tuning, None)
+    let profile = registration.profile();
+    let mut budget = halt_budget(profile, tuning);
+    let mut axes: Option<AffectedAxes> = None;
+    let mut lower = |command| {
+        prepare_drive_halt(registration, tuning, command).map(|stop| {
+            budget = budget.max(stop.budget);
+            stop.request
+        })
+    };
+    let requests = profile.stop_paths().rows().map(|path| {
+        let path = path?;
+        let axis = path.primary.axes();
+        axes = Some(axes.map_or(axis, |old| old.union(axis)));
+        Some(lower(path.primary).and_then(|request| {
+            let alternate = path
+                .alternate
+                .map(|stop| lower(stop).map(|r| Arc::clone(r.wire())))
+                .transpose()?;
+            Ok(PreparedStop { request, alternate })
+        }))
+    });
+    PreparedHalt {
+        target: registration.slot(),
+        axes,
+        requests,
+        budget,
+    }
+}
+
+#[cfg(any(feature = "async", feature = "blocking"))]
+fn halt_budget(profile: &ProfileSpec, tuning: ValidatedTuning) -> Duration {
+    tuning
+        .resolve(&profile.timing())
+        .completion(CommandTimeoutClass::Movement)
+        .get()
 }
 
 /// A timed drive must be able to stop its own axis before it may be admitted.
@@ -5059,98 +5102,42 @@ pub(crate) fn prepare_halt(
 pub(crate) fn prepare_drive_halt(
     registration: &crate::TargetRegistration,
     tuning: ValidatedTuning,
-    stop: crate::command::semantics::StopCommand,
-) -> Result<PreparedHalt> {
-    stop.validate(registration.profile())?;
-    let halt = prepare_halt_for(registration, tuning, Some(stop));
-    if halt.axes.is_none() {
-        return Err(Error::FeatureNotSupported {
-            feature: "matching drive STOP",
-        });
-    }
-    for prepared in halt.requests.iter().flatten() {
-        prepared.as_ref().map_err(Clone::clone)?;
-    }
-    Ok(halt)
-}
-
-#[cfg(any(feature = "async", feature = "blocking"))]
-fn prepare_halt_for(
-    registration: &crate::TargetRegistration,
-    tuning: ValidatedTuning,
-    selected: Option<crate::command::semantics::StopCommand>,
-) -> PreparedHalt {
-    let target = registration.slot();
-    let profile = registration.profile();
+    command: crate::command::semantics::StopCommand,
+) -> Result<PreparedDriveStop> {
     use crate::{
         command::semantics::StopCommand,
-        request::builtin::{FocusStop, ZoomStop},
+        request::builtin::{FocusStop, PushAfRelease, ZoomStop},
     };
-    let mut budget = tuning
-        .resolve(&profile.timing())
-        .completion(CommandTimeoutClass::Movement)
-        .get();
-    let mut lower = |prepared: Result<PreparedOperation<completion::AppliedOnly>>| {
-        prepared.map(|prepared| {
-            prepared.admit_with(|request, _, _, timeouts| {
-                budget = budget.max(timeouts.applied);
-                request
-            })
-        })
-    };
-    // StopCommand is generated from every stop:true ledger row. A new
-    // STOP cannot compile until its concrete halt request is handled.
-    let mut prepare_stop = |stop| {
-        lower(match stop {
-            StopCommand::PanTiltStop => crate::stop_request::pan_tilt_stop_request(profile)
-                .and_then(|request| {
-                    prepare_operation(&request, registration, tuning, ClassSelection::Request)
-                }),
-            StopCommand::ZoomStop => {
-                prepare_operation(&ZoomStop, registration, tuning, ClassSelection::Request)
-            }
-            StopCommand::FocusStop => {
-                prepare_operation(&FocusStop, registration, tuning, ClassSelection::Request)
-            }
-            StopCommand::PushAfRelease => prepare_operation(
-                &crate::request::builtin::PushAfRelease,
-                registration,
-                tuning,
-                ClassSelection::Request,
-            ),
-            StopCommand::Fr7ZoomHighResolutionStop => prepare_operation(
-                &crate::command::Fr7ZoomHighResolutionStop,
-                registration,
-                tuning,
-                ClassSelection::Request,
-            ),
-        })
-    };
-    let paths = profile.stop_paths();
-    let mut axes: Option<AffectedAxes> = None;
-    let requests = paths.rows().map(|path| {
-        let path = path.filter(|p| selected.is_none_or(|stop| stop.axes() == p.primary.axes()))?;
-        let axis = path.primary.axes();
-        axes = Some(axes.map_or(axis, |old| old.union(axis)));
-        // stop_all chooses at dispatch using the latest drive evidence.
-        // A timed drive already knows its exact STOP or button release.
-        Some(
-            prepare_stop(selected.unwrap_or(path.primary)).and_then(|request| {
-                let alternate = path
-                    .alternate
-                    .filter(|_| selected.is_none())
-                    .map(|stop| prepare_stop(stop).map(|r| Arc::clone(r.wire())))
-                    .transpose()?;
-                Ok(PreparedStop { request, alternate })
-            }),
-        )
-    });
-    PreparedHalt {
-        target,
-        axes,
-        requests,
-        budget,
-    }
+    let profile = registration.profile();
+    command.validate(profile)?;
+    // Exhaustive over every stop:true ledger row.
+    let selection = ClassSelection::Request;
+    let operation = match command {
+        StopCommand::PanTiltStop => prepare_operation(
+            &crate::stop_request::pan_tilt_stop_request(profile)?,
+            registration,
+            tuning,
+            selection,
+        ),
+        StopCommand::ZoomStop => prepare_operation(&ZoomStop, registration, tuning, selection),
+        StopCommand::FocusStop => prepare_operation(&FocusStop, registration, tuning, selection),
+        StopCommand::PushAfRelease => {
+            prepare_operation(&PushAfRelease, registration, tuning, selection)
+        }
+        StopCommand::Fr7ZoomHighResolutionStop => prepare_operation(
+            &crate::command::Fr7ZoomHighResolutionStop,
+            registration,
+            tuning,
+            selection,
+        ),
+    }?;
+    Ok(
+        operation.admit_with(|request, _, _, timeouts| PreparedDriveStop {
+            command,
+            request,
+            budget: halt_budget(profile, tuning).max(timeouts.applied),
+        }),
+    )
 }
 
 #[cfg(test)]

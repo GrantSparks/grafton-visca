@@ -83,6 +83,16 @@ fn reply_to(
     pump(core, step, at, writes);
 }
 
+fn confirm(core: &mut OwnerShellCore, target: TargetSlot, at: Instant, writes: &mut Vec<Vec<u8>>) {
+    let socket = Some(ViscaSocket::S1);
+    for response in [
+        DecodedResponse::Ack { socket },
+        DecodedResponse::Completion { socket },
+    ] {
+        reply_to(core, target, at, response, writes);
+    }
+}
+
 #[test]
 fn replacement_interleavings_preserve_wire_order() {
     use Replacement::*;
@@ -121,7 +131,7 @@ fn prepare_drive(
     stop: StopCommand,
 ) -> (
     prepared::PreparedOperation<AppliedOnly>,
-    prepared::PreparedHalt,
+    prepared::PreparedDriveStop,
 ) {
     let tuning = OperationalTuning::new().with_retry_limit(RetryLimit::MIN);
     let drive = prepare_operation(command, target, tuning, ClassSelection::Request).unwrap();
@@ -368,15 +378,6 @@ fn press_reservations_and_release_evidence_belong_to_one_target() {
     let start = Instant::now();
     let mut writes = Vec::new();
     let mut holds = Vec::new();
-    let confirm = |core: &mut OwnerShellCore, target, at, writes: &mut Vec<Vec<u8>>| {
-        let socket = Some(ViscaSocket::S1);
-        for response in [
-            DecodedResponse::Ack { socket },
-            DecodedResponse::Completion { socket },
-        ] {
-            reply_to(core, target, at, response, writes);
-        }
-    };
     for (slot, target) in [TargetSlot::CAMERA_1, TargetSlot::CAMERA_2]
         .into_iter()
         .enumerate()
@@ -431,4 +432,130 @@ fn press_reservations_and_release_evidence_belong_to_one_target() {
             [0x82, 1, 0x7e, 4, 0x58, 0, 0xff],
         ]
     );
+}
+
+/// All four cleanups enter the engine before any of them can complete.
+/// Fill both caller budgets after the drives apply, as if urgent commands
+/// and an inquiry had just arrived at the ingress boundary.
+#[test]
+fn simultaneous_cleanups_keep_their_permits_after_all_observers_leave() {
+    use crate::{
+        command::pan_tilt,
+        operation::{DriveApplication, DriveCleanup},
+        types::{PanSpeed, PanTiltDirection, PanTiltSpeed, TiltSpeed},
+    };
+    const ZOOM: &[u8] = &[0x81, 1, 4, 7, 0, 0xff];
+    const PAN: &[u8] = &[0x81, 1, 6, 1, 12, 10, 3, 3, 0xff];
+    const MANUAL: &[u8] = &[0x81, 1, 4, 8, 0, 0xff];
+    const BUTTON: &[u8] = &[0x81, 1, 0x7e, 4, 0x58, 0, 0xff];
+
+    for reason in [
+        DriveStopReason::Expired,
+        DriveStopReason::Abandoned,
+        DriveStopReason::Shutdown,
+    ] {
+        let target = TargetRegistration::from_profile(
+            TargetSlot::CAMERA_1,
+            ProfileSpec::from_compile_time::<SonyFr7>().unwrap(),
+        );
+        let mut policy = test_owner_policy(1, EnvelopeKind::Raw, TransportKind::Datagram);
+        let reserve = target.profile().typed_stop_paths();
+        assert_eq!(reserve, 4);
+        policy.targets[TargetSlot::CAMERA_1]
+            .as_mut()
+            .unwrap()
+            .control_reserve = reserve;
+        let (handle, mut core) = owner_with_policy(policy);
+        let pan = pan_tilt::Drive::new(
+            PanTiltDirection::Left,
+            PanTiltSpeed::new(PanSpeed::new(3).unwrap(), TiltSpeed::new(3).unwrap()),
+        );
+        let drives = [
+            prepare_drive(&handle, &target, &zoom::Tele, StopCommand::ZoomStop),
+            prepare_drive(&handle, &target, &pan, StopCommand::PanTiltStop),
+            prepare_drive(&handle, &target, &focus::Near, StopCommand::FocusStop),
+            prepare_drive(
+                &handle,
+                &target,
+                &focus::PushAutoFocusPress,
+                StopCommand::PushAfRelease,
+            ),
+        ];
+        let start = Instant::now();
+        let expires = start + Duration::from_secs(3);
+        let mut writes = Vec::new();
+        let mut observers = Vec::new();
+        for (index, (drive, stop)) in drives.into_iter().enumerate() {
+            let at = start + Duration::from_millis(index as u64 * 150);
+            observers.push(handle.begin_drive(drive, stop, expires - at, at).unwrap());
+            let admission = core.receivers.admissions.try_recv().unwrap();
+            let step = core.handle(
+                OwnerEvent::Admission(Ok(admission)),
+                &mut Datagrams,
+                at,
+                false,
+            );
+            pump(&mut core, step, at, &mut writes);
+            assert_eq!(writes.len(), index + 1);
+            confirm(&mut core, TargetSlot::CAMERA_1, at, &mut writes);
+        }
+        let stop =
+            prepared::prepare_drive_halt(&target, handle.validated_tuning(), StopCommand::ZoomStop)
+                .unwrap();
+        let _held: Vec<_> = (0..=reserve)
+            .map(|_| handle.permits.try_acquire(&stop.request).unwrap())
+            .collect();
+        assert!(matches!(
+            handle.permits.try_acquire(&stop.request),
+            Err(Error::ControlReserveExhausted { reserve: 4, .. })
+        ));
+
+        let due = if reason == DriveStopReason::Expired {
+            expires
+        } else {
+            start + Duration::from_secs(1)
+        };
+        if reason == DriveStopReason::Shutdown {
+            assert!(core.state.begin_drive_shutdown());
+        }
+        for (claim, admission) in observers {
+            if reason != DriveStopReason::Abandoned {
+                claim.complete();
+            }
+            drop(admission);
+        }
+        for _ in 0..4 {
+            let stop = core.due_drive(due, &mut Datagrams).unwrap();
+            let step = core.handle(stop, &mut Datagrams, due, false);
+            pump(&mut core, step, due, &mut writes);
+        }
+        assert_eq!(core.state.stopping.len(), 4);
+        for index in 0..4 {
+            let at = due + Duration::from_millis(index * 150);
+            let step = core.handle(OwnerEvent::Wake, &mut Datagrams, at, false);
+            pump(&mut core, step, at, &mut writes);
+            confirm(&mut core, TargetSlot::CAMERA_1, at, &mut writes);
+        }
+        core.state
+            .collect_drive_stops(Ok(due + Duration::from_secs(1)));
+        assert_eq!(&writes[4..], &[ZOOM, PAN, MANUAL, BUTTON]);
+        let deliveries = handle.drive_reports.claim();
+        assert_eq!(deliveries.len(), 4);
+        assert!(handle.drive_reports.take().is_empty());
+        drop(deliveries);
+        let reports = handle.drive_reports.take();
+        assert_eq!(reports.len(), 4);
+        for (report, cleanup) in reports.into_iter().zip([
+            DriveCleanup::ZoomStop,
+            DriveCleanup::PanTiltStop,
+            DriveCleanup::FocusStop,
+            DriveCleanup::PushAutoFocusRelease,
+        ]) {
+            assert_eq!(report.cleanup, cleanup);
+            assert_eq!(report.stop_reason, reason);
+            assert!(matches!(report.application, DriveApplication::Applied));
+            report.halt.unwrap().into_result().unwrap();
+        }
+        assert!(handle.drive_reports.take().is_empty());
+    }
 }

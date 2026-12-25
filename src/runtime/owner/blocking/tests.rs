@@ -1792,16 +1792,16 @@ fn caller_halt_timeouts_record_each_stop_before_enqueue_or_owner_claim() {
                 owner
                     .core
                     .cancellations
-                    .try_send(CancellationBoundary::Halt(HaltBoundary {
-                        prepared: crate::prepared::PreparedHalt {
+                    .try_send(CancellationBoundary::Halt(HaltBoundary::caller(
+                        crate::prepared::PreparedHalt {
                             target: crate::target::TargetSlot::CAMERA_1,
                             axes: None,
-                            requests: [None, None, None],
+                            requests: [None, None, None, None],
                             budget: PROMPTLY,
                         },
-                        claim: AdmissionValidity::until(now + PROMPTLY).into(),
-                        reply: reply.into(),
-                    }))
+                        AdmissionValidity::until(now + PROMPTLY).into(),
+                        reply,
+                    )))
                     .unwrap();
             }
         }

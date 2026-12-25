@@ -128,7 +128,7 @@ macro_rules! camera_core {
                 Ok(Operation::from_receipt(receipt))
             }
 
-            /// Fences older motion and admits each supported STOP independently
+            /// Fences older motion and admits each required STOP independently
             /// under one deadline, retaining every axis's outcome in the report.
             pub(crate) $($async)* fn stop_all_motion(&self) -> crate::Result<crate::HaltReport> {
                 let started = self.owner.now();

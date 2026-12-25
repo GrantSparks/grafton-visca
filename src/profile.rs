@@ -1467,7 +1467,7 @@ impl ProfileSpec {
             .is_some_and(|supported| supported.contains(axes))
     }
 
-    /// Fully validated STOP paths, including alternate zoom and focus encodings.
+    /// Validated STOP paths, including alternate zoom and independent button release.
     #[cfg(any(feature = "blocking", feature = "async"))]
     pub(crate) fn stop_paths(&self) -> crate::stop_request::StopPaths {
         crate::stop_request::StopPaths::for_profile(self)
@@ -2408,6 +2408,11 @@ mod tests {
                     ValidatedTuning::validate(OperationalTuning::new(), [target.profile()])
                         .expect("valid tuning");
                 let halt = crate::prepared::prepare_halt(&target, tuning);
+                if *id == ProfileId::SonyFr7 {
+                    assert_eq!(target.profile().typed_stop_paths(), 4);
+                } else if *id == ProfileId::PtzOpticsG2 {
+                    assert_eq!(target.profile().typed_stop_paths(), 3);
+                }
                 assert_eq!(
                     halt.requests
                         .iter()
@@ -2416,16 +2421,22 @@ mod tests {
                     usize::from(target.profile().typed_stop_paths()),
                     "{id:?}, custom={custom}",
                 );
-                for (path, request) in target
+                for (slot, (path, request)) in target
                     .profile()
                     .stop_paths()
                     .rows()
                     .into_iter()
                     .zip(halt.requests)
+                    .enumerate()
                 {
                     assert_eq!(path.is_some(), request.is_some());
                     if let (Some(stop), Some(request)) = (path, request) {
                         let prepared = request.expect("selected STOP prepares");
+                        assert_eq!(stop.primary.cleanup().slot(), slot);
+                        assert_eq!(
+                            stop.primary.cleanup().slot(),
+                            stop.alternate.unwrap_or(stop.primary).cleanup().slot()
+                        );
                         assert_eq!(prepared.alternate.is_some(), stop.alternate.is_some());
                         let request = prepared.request;
                         assert_eq!(

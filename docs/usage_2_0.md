@@ -414,7 +414,7 @@ selects `AffectedAxes::MOVEMENT`.
 
 `stop_all()` returns `HaltReport` under one end-to-end deadline. At owner
 acceptance it fences older declared queued motion and future retries, then
-admits each supported STOP independently while respecting protocol gates.
+admits each required STOP independently while respecting protocol gates.
 Subsequent motion on that target and axis waits until the pending STOP can
 no longer write. Motion on unrelated axes and targets remains eligible.
 Inspect each axis's `HaltOutcome`, or use `into_result()` to explicitly retain
@@ -437,11 +437,17 @@ and lists both encodings in the FR7 VISCA command list.
 [Sony lens-controller guide, §§4.6.4–4.6.6](https://pro.sony/s3/2023/11/15112624/Developer-Guide-for-3rd-Party-Lens-Controller_V1.00.pdf#page=19) ·
 [FR7 VISCA command list, p. 16](https://pro.sony/s3/2022/09/03065933/VISCA_Command_List_v4.pdf#page=16)
 
-Focus uses the same selection rule independently. On profiles with Push AF,
-a halt after a held Push AF press uses its matching release. A new continuous
-manual focus drive switches the owner back to the normal focus STOP.
-Both encodings share one focus reserve slot. A release is an applied-only
-STOP with the quick deadline and standard retry policy.
+Manual focus and Push AF can both be active. The owner normally sends the
+manual focus STOP. For a held button alone it sends release, and when a
+manual drive may still be running it sends both under the same halt deadline.
+Each action has its own reserve slot. Button release uses the quick command
+timeout and standard retry policy within that deadline.
+
+`report.focus` fails if either action fails. Use `report.focus_stop()` and
+`report.push_auto_focus_release()` to identify each outcome. `NotRequested`
+means this halt skipped the action. `Unsupported` means the profile lacks
+that path. A rejected release remains outstanding through subsequent manual
+movement. Check the camera before retrying release or halting all axes again.
 
 Complete standard and high-resolution continuous zoom drive packets on FR7 require
 `AckThenCompletion`, including when sent through raw or downstream requests.
@@ -562,9 +568,12 @@ navigation, variable or high-resolution zoom, near/far focus and a Push AF
 press. See the [blocking](../examples/operation_handles.rs) and
 [Tokio](../examples/operation_handles_async.rs) examples.
 
-- An admission error means there is no drive to observe. After admission,
-  inspect `application`, `stop_reason` and the selected axis in `halt`
-  independently. Other axes report `NotRequested`. A conclusive rejection or
+- The owner reserves a report and a protected cleanup slot before movement.
+  An admission error means there is no drive to observe. After admission,
+  inspect `application`, `stop_reason` and the selected action in `halt`
+  independently. `cleanup` names the planned `operation::DriveCleanup`,
+  including the zoom family or focus action, even if no STOP was sent.
+  Other actions report `NotRequested`. A conclusive rejection or
   unwritten drive (`NotStarted`) leaves an earlier STOP intact.
 - A later confirmed movement or matching STOP can supersede the drive.
   `Superseded` and `NotStarted` have no halt report. An ACK alone cannot
@@ -599,6 +608,20 @@ Call `take()` only after successful delivery. It releases the result slot
 immediately. Dropping an unaccepted delivery returns the report to the
 session with the slot still occupied. `session.claim_drive_reports()`
 offers the same protection when forwarding abandoned reports.
+
+For example, an adapter can distinguish a failed release from a failed manual
+STOP without relying on the order in which observers disappeared.
+
+```rust
+use grafton_visca::operation::{DriveCleanup, DriveReport, HaltOutcome};
+
+fn release_failed(report: &DriveReport) -> bool {
+    report.cleanup == DriveCleanup::PushAutoFocusRelease
+        && report.halt.as_ref().is_some_and(|halt| {
+            matches!(halt.push_auto_focus_release(), HaltOutcome::Failed(_))
+        })
+}
+```
 
 The deadline schedules cleanup. Pacing, outstanding writes and replies can
 delay it. A stalled owner runtime, process termination, power loss or

@@ -330,7 +330,7 @@ Check position and motion before issuing another move.
 The FR7 Push AF button is independent of lens movement. A preset recall,
 focus move or manual STOP leaves button release due. A manual drive keeps
 its own STOP. Only a confirmed release can supersede the hold, including
-when `visca_stop_all` selects that release. The owner rejects a second
+when `visca_stop_all` sends that release. The owner rejects a second
 press on the same target until release is confirmed. After a failed
 release, check the camera and use `visca_focus` with action
 `push_auto_focus_release` for explicit recovery.
@@ -338,7 +338,13 @@ release, check the camera and use `visca_focus` with action
 The server uses the owner's urgent halt path even under normal queue
 pressure. `visca_stop_all` bypasses confirmation. Read each of `pan_tilt`,
 `zoom` and `focus` in `halt_report`, including unsupported axes and any
-individual failures. A timed drive reports `not_requested` on other axes.
+individual failures. A held button and a manual drive require **both**
+actions in one halt. `focus` summarizes them. Check `focus_stop` and
+`push_auto_focus_release` separately to see which failed. Either failure
+produces `partial_failure`. An idle supported action that was skipped has
+status `not_requested`. A timed drive names the planned action in `cleanup`,
+including the zoom family, even if superseded or never started. Its
+`halt_report`, when present, reports `not_requested` on other actions.
 If the drive reply was lost but STOP succeeded, `unconfirmed` means the
 server cannot establish drive application. `rest: "unverified"` still
 applies after an applied STOP. The `motion.stop_all` action details and

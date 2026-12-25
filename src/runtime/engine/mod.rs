@@ -783,6 +783,10 @@ impl ProtocolEngine {
         ))
     }
 
+    pub(crate) fn focus_halt(&self, target: TargetSlot) -> (bool, bool) {
+        self.targets[target].drive.focus_halt()
+    }
+
     pub(crate) fn offer_alternate_stop(&mut self, id: RequestId, wire: Arc<EncodedMessage>) {
         self.entries.offer_alternate_stop(id, wire);
     }
@@ -1723,8 +1727,8 @@ trait EngineMethods: EngineAccess {
             self.finish(request, Error::RuntimeIdentityExhausted, now, effects);
             return;
         };
-        if let Some((target, axis)) = self.entries.halt_target(request) {
-            let alternate = self.targets[target].drive.use_alternate(axis);
+        if let Some(target) = self.entries.halt_target(request) {
+            let alternate = self.targets[target].drive.high_resolution_zoom();
             self.entries.select_halt_stop(request, alternate);
         }
         let Some(entry) = self.entries.get(&request) else {
@@ -5101,14 +5105,18 @@ trait EngineMethods: EngineAccess {
                 .finish_press(id, entry.may_have_effect(evidence));
         } else if entry.request.is_stop()
             && matches!(outcome, RuntimeOutcome::Command(CommandOutcome::Applied))
-            && entry.request.wire().is_push_af_release()
+            && context
+                .motion
+                .is_some_and(|motion| motion.axes == crate::AffectedAxes::FOCUS)
         {
             if let Some(sent) = self
                 .motion_writes
                 .latest(id)
                 .map(|write| write.transmission)
             {
-                self.targets[target].drive.released(sent);
+                self.targets[target]
+                    .drive
+                    .focus_stopped(sent, entry.request.wire().is_push_af_release());
             }
         }
         if self.targets[target]
@@ -5304,11 +5312,9 @@ trait EngineMethods: EngineAccess {
             {
                 return Err("inquiry occupancy exceeds ordinary admission capacity".into());
             }
-            let admissible = self
-                .policy
-                .capacity
-                .get()
-                .saturating_add(usize::from(policy.control_reserve));
+            let admissible =
+                target_admission_bound(self.policy.capacity.get(), policy.control_reserve)
+                    .ok_or("target admission bound overflow")?;
             if target_entries[target] > admissible {
                 return Err("target entry capacity exceeded".into());
             }

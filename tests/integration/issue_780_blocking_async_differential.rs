@@ -103,6 +103,19 @@ fn outcome<T: std::fmt::Debug>(result: Result<T, Error>) -> String {
     format!("{result:?}")
 }
 
+fn halt_outcome(result: Result<grafton_visca::operation::HaltReport, Error>) -> String {
+    let evidence = result.as_ref().map(|report| {
+        (
+            &report.pan_tilt,
+            &report.zoom,
+            &report.focus,
+            report.focus_stop(),
+            report.push_auto_focus_release(),
+        )
+    });
+    format!("{evidence:?}")
+}
+
 /// The scenarios, written once per facade with the same calls in the same
 /// order.
 #[derive(Clone, Copy, Debug)]
@@ -136,7 +149,7 @@ impl Scenario {
             Self::Cancellation => vec!["Ok(Cancelled)", "Ok(Cancelled)", "Err(CommandCancelled)"],
             Self::UrgentStopWhileExecuting => vec!["Ok(())", "Ok(Cancelled)"],
             Self::Halt => {
-                vec!["Ok(HaltReport { pan_tilt: Applied, zoom: Applied, focus: Applied })"]
+                vec!["Ok((Applied, Applied, Applied, Applied, Unsupported))"]
             }
         }
     }
@@ -164,7 +177,7 @@ fn run_blocking(scenario: Scenario) -> Run {
         .expect("raw camera");
     let mut outcomes = Vec::new();
     match scenario {
-        Scenario::Halt => outcomes.push(outcome(camera.motion().stop_all())),
+        Scenario::Halt => outcomes.push(halt_outcome(camera.motion().stop_all())),
         Scenario::Sequential | Scenario::MalformedDatagram => {
             outcomes.push(outcome(
                 camera
@@ -234,7 +247,7 @@ async fn run_async<E: Executor>(scenario: Scenario, executor: &E) -> Run {
         .expect("raw camera");
     let mut outcomes = Vec::new();
     match scenario {
-        Scenario::Halt => outcomes.push(outcome(camera.motion().stop_all().await)),
+        Scenario::Halt => outcomes.push(halt_outcome(camera.motion().stop_all().await)),
         Scenario::Sequential | Scenario::MalformedDatagram => {
             outcomes.push(outcome(
                 applied_async(&camera, &grafton_visca::command::zoom::Tele).await,
@@ -388,7 +401,7 @@ async fn dynamic_halt_reports_match_typed_facades_with_independent_stop_dispatch
                 grafton_visca::types::IndividualCameraId::CAMERA_1,
             )
             .expect("dynamic blocking camera");
-        let outcomes = vec![outcome(camera.motion().stop_all())];
+        let outcomes = vec![halt_outcome(camera.motion().stop_all())];
         let metrics = session.metrics().expect("metrics");
         session.close().expect("close");
         Run {
@@ -408,7 +421,7 @@ async fn dynamic_halt_reports_match_typed_facades_with_independent_stop_dispatch
             grafton_visca::types::IndividualCameraId::CAMERA_1,
         )
         .expect("dynamic camera");
-    let outcomes = vec![outcome(camera.motion().stop_all().await)];
+    let outcomes = vec![halt_outcome(camera.motion().stop_all().await)];
     let metrics = session.metrics().await.expect("metrics");
     session.shutdown().expect("shutdown");
     let asynchronous = Run {

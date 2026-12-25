@@ -137,19 +137,21 @@ pub(super) fn command(target: &Target, row: &Row, requested: &Object, mut value:
 }
 
 pub(super) fn halt(report: HaltReport) -> Value {
-    let axis = |outcome: HaltOutcome| match outcome {
+    let axis = |outcome: &HaltOutcome| match outcome {
         HaltOutcome::Applied => json!({"status":"applied"}),
         HaltOutcome::NotRequested => json!({"status":"not_requested"}),
         HaltOutcome::Unsupported => json!({"status":"unsupported"}),
-        HaltOutcome::Failed(error) => failure(&error),
+        HaltOutcome::Failed(error) => failure(error),
     };
     let mut value = json!({
         "status":"completed",
         "rest":"unverified",
         "halt_report":{
-            "pan_tilt":axis(report.pan_tilt),
-            "zoom":axis(report.zoom),
-            "focus":axis(report.focus)
+            "pan_tilt":axis(&report.pan_tilt),
+            "zoom":axis(&report.zoom),
+            "focus":axis(&report.focus),
+            "focus_stop":axis(report.focus_stop()),
+            "push_auto_focus_release":axis(report.push_auto_focus_release())
         }
     });
     if value["halt_report"]
@@ -158,7 +160,7 @@ pub(super) fn halt(report: HaltReport) -> Value {
     {
         value["status"] = json!("partial_failure");
         value["next_action"] =
-            json!("Check each failed axis and ensure safe conditions. Rest is unverified.");
+            json!("Check each failed STOP or button release. Rest is unverified.");
     }
     value
 }
@@ -354,6 +356,7 @@ pub(super) fn output_schema(id: ToolId, forms: &[(&Form, &str)]) -> Object {
                     if drive {
                         properties["stop_reason"] =
                             schema::shape::<crate::operation::DriveStopReason>();
+                        properties["cleanup"] = schema::shape::<crate::operation::DriveCleanup>();
                         properties["duration_ms"] = schema::drive_duration();
                         properties["replacement_unconfirmed"] = json!({"type":"boolean"});
                         statuses.extend(["completed", "partial_failure", "unconfirmed"]);
@@ -367,7 +370,9 @@ pub(super) fn output_schema(id: ToolId, forms: &[(&Form, &str)]) -> Object {
         required.push("verification");
     }
     if id == ToolId::StopAll || drive {
-        properties["halt_report"] = json!({"type":"object","required":["pan_tilt","zoom","focus"],
+        properties["halt_report"] = json!({"type":"object",
+            "required":["pan_tilt","zoom","focus","focus_stop","push_auto_focus_release"],
+            "description":"Focus combines the individual manual STOP and Push AF release outcomes. Check both for recovery.",
             "additionalProperties":{"type":"object","required":["status"]}});
     }
     if id == ToolId::StopAll || operation || drive {

@@ -33,9 +33,11 @@ The Python 0.1.0 package has an independent release cycle. See the
 - Blocking and async cameras now accept typed, bounded movements through
   `Camera::drive_for`. The session owner schedules the matching STOP or
   release, including on caller loss and orderly shutdown. Inspect separate
-  movement and STOP evidence in `operation::DriveReport`. Recover abandoned
-  reports with `Session::take_drive_reports`. MCP uses the same owner and
-  duration limits. Ordinary operation handles still detach on drop (#1164).
+  movement and STOP evidence in `operation::DriveReport`. The `cleanup`
+  field identifies the planned STOP or release even in abandoned reports
+  collected with `Session::take_drive_reports`. A protected permit keeps
+  cleanup available when caller queues fill. MCP uses the same owner and
+  duration limits. Ordinary operations detach on drop (#1164, #1178, #1181).
 - Rust adapters can use `Camera::start_drive_for`, `PendingDrive::wait`
   and `Session::claim_drive_reports` to keep results reserved during
   interruptible waits and fallible delivery (#1170, #1171).
@@ -48,6 +50,10 @@ The Python 0.1.0 package has an independent release cycle. See the
 
 ### Changed
 
+- An urgent halt covers manual focus and a held Push AF button together.
+  Rust and MCP retain the combined focus result and expose each action's
+  outcome. Each independent path has a control slot, up to four per target.
+  The two zoom encodings still share one slot (#1178, #1179).
 - CI and publication now use `actions/checkout` v7.0.1, and CI uploads artifacts
   with `actions/upload-artifact` v7.0.2. Both actions declare Node.js 24.
 - Existing Linux, Windows and macOS jobs check binary wheel installs on

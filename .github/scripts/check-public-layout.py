@@ -29,7 +29,7 @@ NAMED_HOMES = {
     **dict.fromkeys("Request PlainCommand Inquiry OperationCommand DriveCommand ResponseDecoder PayloadShape SubmissionClass CommandRetryClass InquiryRetryClass CommandPolicy OperationPolicy InquiryPolicy Class PlainClass InquiryClass OperationClass".split(), "request"),
     **dict.fromkeys("ProfileSpec ProfileSpecBuilder ProfileTiming ProfileTimingBuilder ProfileEnvelope TransportCompatibility PanTiltCoordinateConversion CompileTimeProfile CameraProfile AnyProfile ProfileSelection ProfileId ProfileGroup CommandTimeouts".split(), "profiles"),
     **dict.fromkeys("CameraConfig SessionConfig OperationalTuning TransportOptions TransportKind TargetRegistration MountPosition DEFAULT_ADMISSION_CAPACITY".split(), "config"),
-    **dict.fromkeys("Targeted AppliedOnly Kind CancellationOutcome Settlement HaltOutcome HaltReport DriveApplication DriveStopReason DriveReport DriveDelivery OperationId".split(), "operation"),
+    **dict.fromkeys("Targeted AppliedOnly Kind CancellationOutcome Settlement HaltOutcome HaltReport DriveApplication DriveCleanup DriveStopReason DriveReport DriveDelivery OperationId".split(), "operation"),
     **dict.fromkeys("Certainty ErrorKind FailureContext FailureStage Recovery".split(), "error"),
     **dict.fromkeys("Response Payload Nibbles BoolConvention RawInquiryPayload ResponseParser parse_inquiry_payload VISCA_TERMINATOR CommandKind WireValue".split(), "wire"),
     **dict.fromkeys("StateCache StateKey KnownState StateEntry PanTiltLimitUpdate".split(), "state_cache"),

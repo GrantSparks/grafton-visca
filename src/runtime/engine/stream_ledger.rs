@@ -99,7 +99,7 @@ pub(crate) const MAX_DEBTS_PER_TARGET: usize = 32;
 
 /// Bounds one camera's queue of live requests and coalesced debt runs.
 ///
-/// Let D=32, A=admitted ordinary+control requests, C=16 exact raw inquiry
+/// Let D=32, A=ordinary, control and drive cleanup slots, C=16 exact raw inquiry
 /// declarations, and P=MAX_DISPUTE_HANDOFFS+2=5 pinned dispute entries. Choose
 /// the last non-inquiry/non-cancellation write that was not an urgent ACK
 /// command (or the empty origin). Its prefix held fewer than D debt members
