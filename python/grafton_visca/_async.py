@@ -15,7 +15,7 @@ from ._drive import (
     ZoomDirection,
     _focus_args,
     _pan_tilt_args,
-    _report,
+    _receive_one,
     _Reports,
     _seconds,
     _zoom_args,
@@ -74,10 +74,15 @@ class _Owner:
         self._drives: set[asyncio.Future[None]] = set()
         self.reports = _Reports(self.native)
         self.closed = False
+        self._finished = False
         self.close_error: BaseException | None = None
 
     def _check_loop(self) -> None:
-        if asyncio.get_running_loop() is not self._loop:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is not self._loop:
             raise LoopMismatch("Use this session on the asyncio loop that opened it")
 
     def check(self) -> None:
@@ -85,8 +90,16 @@ class _Owner:
         if self.closed:
             raise _closed()
 
+    def take_drive_reports(self) -> tuple[DriveReport, ...]:
+        if not self._finished:
+            self._check_loop()
+        return self.reports.take()
+
     async def drive(
-        self, submission: tuple[_native.Withdrawal, asyncio.Future[str | None]]
+        self,
+        submission: tuple[
+            _native.Withdrawal, asyncio.Future[_native.DriveTransfer | None]
+        ],
     ) -> DriveReport:
         withdrawal, pending = submission
         handoff = _Handoff()
@@ -94,21 +107,19 @@ class _Owner:
         self._drives.add(delivered)
         try:
             try:
-                raw = await handoff.wait(pending, withdrawal.abandon)
+                transfer = await handoff.wait(pending, withdrawal.abandon)
             except BaseException as failure:
                 if handoff.cancelled is None:
                     raise
                 handoff.cancelled.add_note(f"Drive submission also failed ({failure})")
                 raise handoff.cancelled from failure
             if handoff.cancelled is not None:
-                # The normal case returns None and Rust retains the report. If
-                # the native waiter finished first, reclaim its undelivered result.
-                if raw is not None:
-                    self.reports.retain(_report(raw))
+                if transfer is not None:
+                    transfer.abandon()
                 raise handoff.cancelled
-            if raw is None:
+            if transfer is None:
                 raise RuntimeError("Drive withdrawn without a cancellation request")
-            return _report(raw)
+            return _receive_one(transfer)
         finally:
             delivered.set_result(None)
             self._drives.remove(delivered)
@@ -136,6 +147,8 @@ class _Owner:
                 if handoff.cancelled is None:
                     raise
                 _note_close_error(handoff.cancelled, close)
+            finally:
+                self._finished = True
             if handoff.cancelled is not None:
                 raise handoff.cancelled
 
@@ -146,7 +159,7 @@ class _Session:
 
     def take_drive_reports(self) -> tuple[DriveReport, ...]:
         """Drain completed abandoned reports for the whole session, even after close."""
-        return self._owner.reports.take()
+        return self._owner.take_drive_reports()
 
     @property
     def closed(self) -> bool:

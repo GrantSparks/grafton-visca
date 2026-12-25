@@ -20,6 +20,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::{
     connection::{config, Target},
+    drive::DriveTransfer,
     error::native,
 };
 
@@ -61,12 +62,8 @@ pub fn connect_async(
 
 #[pymethods]
 impl AsyncSession {
-    fn take_drive_reports(&self) -> Vec<String> {
-        self.0
-            .take_drive_reports()
-            .iter()
-            .map(crate::drive::report)
-            .collect()
+    fn claim_drive_reports(&self) -> DriveTransfer {
+        DriveTransfer(self.0.claim_drive_reports())
     }
 
     fn camera(&self, address: u8) -> PyResult<AsyncCamera> {
@@ -159,13 +156,13 @@ impl crate::drive::Driver for AsyncCamera {
         let (abandon, abandoned) = tokio::sync::oneshot::channel();
         let camera = self.0.clone();
         let pending = future_into_py(py, async move {
-            // Dropping drive_for withdraws a pending admission or transfers
-            // any outstanding report and expedited STOP to the session.
+            // Check withdrawal before submission. A completed transfer still
+            // owns its slot until the event loop acknowledges the report.
             tokio::select! {
                 biased;
                 _ = abandoned => Ok(None),
-                report = camera.drive_for(&command, duration) => {
-                    report.map(|r| Some(crate::drive::report(&r))).map_err(native)
+                result = async { camera.start_drive_for(&command, duration)?.wait(None).await } => {
+                    result.map(|delivery| delivery.map(|d| DriveTransfer(vec![d]))).map_err(native)
                 }
             }
         })?;

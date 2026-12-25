@@ -1,10 +1,10 @@
 """Blocking camera views backed by one native owner per connection."""
 
 import json
-from collections.abc import Iterable
-from threading import Lock
+from collections.abc import Callable, Iterable
+from threading import Condition, Lock
 from types import TracebackType
-from typing import Generic, Self, TypeVar
+from typing import Generic, ParamSpec, Self, TypeVar
 
 from . import _native
 from ._connection import Target, _closed, _Connection, _note_close_error, _target
@@ -15,7 +15,7 @@ from ._drive import (
     ZoomDirection,
     _focus_args,
     _pan_tilt_args,
-    _report,
+    _receive_one,
     _Reports,
     _seconds,
     _zoom_args,
@@ -24,6 +24,8 @@ from ._errors import _call
 from ._motion import CancellationOutcome, HaltReport, Settlement, _halt, _settlement
 from ._profiles import Mount, Profile
 from ._values import FocusPosition, PanTiltPosition, PowerStatus, ZoomPosition
+
+_P = ParamSpec("_P")
 
 
 class _Owner:
@@ -38,6 +40,8 @@ class _Owner:
             plan.capacity,
         )
         self._close_lock = Lock()
+        self._drives = Condition()
+        self._observing = 0
         self.reports = _Reports(self.native)
         self.closed = False
         self.close_error: BaseException | None = None
@@ -46,18 +50,41 @@ class _Owner:
         if self.closed:
             raise _closed()
 
+    def drive(
+        self,
+        submit: Callable[_P, _native.DriveTransfer],
+        /,
+        *args: _P.args,
+        **kwargs: _P.kwargs,
+    ) -> DriveReport:
+        with self._drives:
+            self.check()
+            self._observing += 1
+        try:
+            return _receive_one(_call(submit, *args, **kwargs))
+        finally:
+            with self._drives:
+                self._observing -= 1
+                if not self._observing:
+                    self._drives.notify_all()
+
     def close(self) -> None:
         # Only closers wait for each other. A read can be blocked in Rust while
         # another thread requests shutdown, which wakes pending work.
         with self._close_lock:
-            if self.closed:
-                return
-            self.closed = True
+            with self._drives:
+                if self.closed:
+                    return
+                self.closed = True
             failure = None
             try:
                 _call(self.native.close)
             except BaseException as exc:
                 failure = exc
+            # Shutdown expedites cleanup. Wait for Python conversion or
+            # abandonment before taking the final snapshot.
+            with self._drives:
+                self._drives.wait_for(lambda: self._observing == 0)
             try:
                 self.reports.check_close(failure)
             except BaseException as exc:
@@ -230,7 +257,7 @@ class PanTilt(_View):
     ) -> DriveReport:
         """Drive for a bounded time in seconds at exact speed codes."""
         args = _pan_tilt_args(direction, pan_speed, tilt_speed, duration)
-        return _report(_call(self._live.pan_tilt_drive, *args))
+        return self._owner.drive(self._live.pan_tilt_drive, *args)
 
     def stop(self) -> AppliedOperation:
         """Submit a pan/tilt STOP on the urgent path."""
@@ -258,7 +285,7 @@ class Zoom(_View):
     ) -> DriveReport:
         """Zoom for a bounded time in seconds. Omit speed for standard zoom."""
         args = _zoom_args(direction, speed, high_resolution, duration)
-        return _report(_call(self._live.zoom_drive, *args))
+        return self._owner.drive(self._live.zoom_drive, *args)
 
     def stop(self, *, high_resolution: bool = False) -> AppliedOperation:
         """Submit standard or high-resolution zoom STOP."""
@@ -287,11 +314,11 @@ class Focus(_View):
     ) -> DriveReport:
         """Drive manual focus for a bounded duration in seconds."""
         args = _focus_args(direction, speed, duration)
-        return _report(_call(self._live.focus_drive, *args))
+        return self._owner.drive(self._live.focus_drive, *args)
 
     def push_auto_focus_for(self, *, duration: float) -> DriveReport:
         """Hold Push Auto Focus for a bounded duration in seconds, then release."""
-        return _report(_call(self._live.push_auto_focus, _seconds(duration)))
+        return self._owner.drive(self._live.push_auto_focus, _seconds(duration))
 
     def stop(self) -> AppliedOperation:
         """Submit a manual focus STOP."""

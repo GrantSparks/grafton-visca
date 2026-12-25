@@ -142,6 +142,46 @@ mod deadlines {
 
     facade_matrix! {
         paused:
+        fn observation_and_delivery_keep_the_original_result_slot() {
+            let fake = FakeCamera::acking(1);
+            let config = config().with_admission_capacity(std::num::NonZeroUsize::MIN);
+            let session = open!(fake, config).expect("G2");
+            let camera = session.camera::<AnyProfile>(CAMERA).expect("camera");
+            for _ in 0..4 {
+                let mut pending = camera.start_drive_for(&zoom::Tele, INTERVAL).expect("queued");
+                assert!(wait!(pending.wait(Some(INTERVAL / 2))).expect("wait").is_none());
+                let delivery = wait!(pending.wait(None)).expect("result").expect("ready");
+                assert_zoom_stopped(delivery.report().expect("borrow"), DriveStopReason::Expired);
+                assert!(wait!(pending.wait(None)).is_err());
+                drop(delivery);
+            }
+            let mut deliveries = session.claim_drive_reports();
+            assert_eq!(deliveries.len(), 4);
+            assert!(session.take_drive_reports().is_empty());
+            assert!(matches!(
+                camera.start_drive_for(&zoom::Wide, INTERVAL),
+                Err(grafton_visca::Error::RuntimeQueueFull { capacity: 4, .. })
+            ));
+            let mut accepted = deliveries.pop().expect("claimed");
+            let id = accepted.report().expect("borrow").id;
+            assert_eq!(accepted.take().expect("accept").id, id);
+            assert!(accepted.take().is_none());
+            assert!(accepted.report().is_none());
+            assert_zoom_stopped(
+                &wait!(camera.drive_for(&zoom::Wide, INTERVAL)).expect("one free slot"),
+                DriveStopReason::Expired,
+            );
+            wait!(session.clone().close()).expect("close");
+            drop(deliveries);
+            let reports = session.take_drive_reports();
+            assert_eq!(reports.len(), 3);
+            assert!(reports.iter().all(|report| report.id != id));
+            assert!(session.take_drive_reports().is_empty());
+            let mut expected = [ZOOM_TELE, ZOOM_STOP].repeat(4);
+            expected.extend([WIDE, ZOOM_STOP]);
+            assert_eq!(fake.writes(), expected);
+        }
+
         fn press_survives_preset_and_manual_drive_and_excludes_a_second_press() {
             let fake = FakeCamera::visca(|_, reply| {
                 reply.reply(frames::ack(1)).reply(frames::complete(1));

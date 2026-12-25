@@ -376,7 +376,7 @@ pub(crate) use async_session::Camera;
 pub mod r#async {
     pub use crate::async_nouns::*;
     pub use crate::async_operation::Operation;
-    pub use crate::async_session::{Camera, CameraSession, Diagnostics, Session};
+    pub use crate::async_session::{Camera, CameraSession, Diagnostics, PendingDrive, Session};
 }
 
 /// Connection and owner configuration values.

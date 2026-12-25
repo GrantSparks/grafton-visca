@@ -11,6 +11,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::{
     connection::{config, Target},
+    drive::DriveTransfer,
     error::native,
 };
 
@@ -36,12 +37,8 @@ impl Session {
         .map_err(native)
     }
 
-    fn take_drive_reports(&self) -> Vec<String> {
-        self.0
-            .take_drive_reports()
-            .iter()
-            .map(crate::drive::report)
-            .collect()
+    fn claim_drive_reports(&self) -> DriveTransfer {
+        DriveTransfer(self.0.claim_drive_reports())
     }
 
     fn camera(&self, address: u8) -> PyResult<Camera> {
@@ -106,10 +103,17 @@ impl crate::drive::Driver for Camera {
         command: D,
         duration: std::time::Duration,
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.run(py, move |camera| {
-            camera
-                .drive_for(&command, duration)
-                .map(|r| crate::drive::report(&r))
-        })
+        // Slice observation only. An interrupt drops the scoped waiter,
+        // asking the owner to withdraw or expedite its one matching STOP.
+        const SIGNAL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
+        py.check_signals()?;
+        let mut pending = self.0.start_drive_for(&command, duration).map_err(native)?;
+        loop {
+            let result = py.detach(|| pending.wait(Some(SIGNAL_INTERVAL)));
+            py.check_signals()?;
+            if let Some(delivery) = result.map_err(native)? {
+                return DriveTransfer(vec![delivery]).into_bound_py_any(py);
+            }
+        }
     }
 }

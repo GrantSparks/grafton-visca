@@ -6,7 +6,7 @@
 
 mod active_request;
 mod adapter;
-mod drives;
+pub(crate) mod drives;
 use active_request::{ActiveRequest, RetiredRequest};
 #[cfg(any(feature = "async", feature = "blocking"))]
 mod halt;
