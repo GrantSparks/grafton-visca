@@ -552,6 +552,13 @@ press. See the [blocking](../examples/operation_handles.rs) and
   `Superseded` and `NotStarted` have no halt report. An ACK alone cannot
   retire a STOP. If `replacement_unconfirmed` is true, check the camera
   before continuing. The STOP may have interrupted another move.
+- The FR7 Push AF button has its own release obligation. A focus position,
+  preset recall, manual drive or ordinary focus STOP leaves the hold armed.
+  A manual drive retains its own STOP. Only an applied button release,
+  including one selected by `stop_all()`, can supersede the hold. A second
+  press on the same target fails admission until release is confirmed.
+  After a failed release, check the camera and use
+  `focus().push_auto_focus_release()` to retry it explicitly.
 - Dropping the async future before admission withdraws the drive. Afterwards
   it requests an expedited STOP. A running session owner can make progress
   even if the caller never polls again. Use `session.take_drive_reports()`

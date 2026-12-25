@@ -235,6 +235,28 @@ class DriveTests(unittest.TestCase):
 
 
 class AsyncDriveTests(unittest.IsolatedAsyncioTestCase):
+    async def test_focus_position_cannot_release_push_auto_focus(self):
+        with Peer(transport="udp") as peer:
+            async with AsyncCamera.udp(peer.address, profile=FR7) as camera:
+                hold = asyncio.create_task(
+                    camera.focus.push_auto_focus_for(duration=0.5)
+                )
+                await asyncio.to_thread(peer.wait, 1)
+                move = await camera.focus.set_position(4096)
+                await move.applied(timeout=1)
+                report = await hold
+            self.assertEqual(
+                peer.writes,
+                [
+                    bytes.fromhex("81 01 7e 04 58 01 ff"),
+                    bytes.fromhex("81 01 04 48 01 00 00 00 ff"),
+                    bytes.fromhex("81 01 7e 04 58 00 ff"),
+                ],
+            )
+            report.raise_for_failure()
+            self.assertEqual(report.stop_reason, DriveStopReason.EXPIRED)
+            self.assertEqual(report.halt.focus.status, HaltStatus.APPLIED)
+
     async def test_cancel_before_submission_then_after_wire_write(self):
         with Peer() as peer:
             async with AsyncCamera.tcp(peer.address, profile=G2) as camera:

@@ -321,12 +321,19 @@ failure or orderly shutdown. A drive that never reached the camera reports
 
 A later move or matching STOP on the same camera and axis takes over only
 after confirmed application. This includes commands from the embedding
-host. A manual focus STOP cannot substitute for releasing Push AF. Standard
-and high-resolution zoom also have distinct STOPs. An unrelated STOP,
+host. Standard and high-resolution zoom have distinct STOPs. An unrelated STOP,
 rejection or queued cancellation leaves the original deadline in place.
 An ACK alone leaves the later move uncertain. If the deadline arrives
 first, the owner sends STOP and reports `replacement_unconfirmed: true`.
 Check position and motion before issuing another move.
+
+The FR7 Push AF button is independent of lens movement. A preset recall,
+focus move or manual STOP leaves button release due. A manual drive keeps
+its own STOP. Only a confirmed release can supersede the hold, including
+when `visca_stop_all` selects that release. The owner rejects a second
+press on the same target until release is confirmed. After a failed
+release, check the camera and use `visca_focus` with action
+`push_auto_focus_release` for explicit recovery.
 
 The server uses the owner's urgent halt path even under normal queue
 pressure. `visca_stop_all` bypasses confirmation. Read each of `pan_tilt`,

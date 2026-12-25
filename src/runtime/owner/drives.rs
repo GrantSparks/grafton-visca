@@ -290,19 +290,8 @@ impl DrivePlan {
     }
 
     fn can_replace(&self, write: &MotionWrite) -> bool {
-        self.halt.target == write.target
-            && write.axes.contains(self.evidence.axis)
-            && matching_stop(write, self.stop_wire())
+        write.replaces(self.halt.target, self.evidence.axis, self.stop_wire())
     }
-}
-
-// An ordinary focus STOP cannot release a held Push AF button, and vice
-// versa. Compare the STOP actually dispatched, including stop_all's encoding.
-fn matching_stop(write: &MotionWrite, expected: Option<&Arc<EncodedMessage>>) -> bool {
-    write
-        .stop
-        .as_ref()
-        .is_none_or(|sent| expected.is_some_and(|stop| stop.as_bytes() == sent.as_bytes()))
 }
 
 /// The halt boundary carries the original reporter through STOP admission.
@@ -420,10 +409,12 @@ impl OwnerState {
                     return false;
                 };
                 if stop == id
-                    || cleanup.write.target != write.target
                     || cleanup.write.transmission >= write.transmission
-                    || !write.axes.contains(cleanup.evidence.axis)
-                    || !matching_stop(&write, cleanup.stop.as_ref())
+                    || !write.replaces(
+                        cleanup.write.target,
+                        cleanup.evidence.axis,
+                        cleanup.stop.as_ref(),
+                    )
                 {
                     return false;
                 }

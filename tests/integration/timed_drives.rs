@@ -25,6 +25,12 @@ use grafton_visca_test_support::{
 };
 
 const CAMERA: IndividualCameraId = IndividualCameraId::CAMERA_1;
+const PRESS: &[u8] = &[0x81, 1, 0x7e, 4, 0x58, 1, 0xff];
+const RELEASE: &[u8] = &[0x81, 1, 0x7e, 4, 0x58, 0, 0xff];
+
+fn fr7() -> SessionConfig {
+    SessionConfig::from_compile_time::<SonyFr7>().expect("FR7 config")
+}
 
 fn config() -> SessionConfig {
     SessionConfig::from_compile_time::<PtzOpticsG2>().expect("G2 config")
@@ -84,7 +90,7 @@ facade_matrix! {
         let fake = FakeCamera::visca(|_, answer| {
             answer.reply(frames::ack(1)).reply(frames::complete(1));
         });
-        let config = SessionConfig::from_compile_time::<SonyFr7>().expect("FR7 config");
+        let config = fr7();
         let session = open!(fake, config).expect("FR7 session");
         let camera = session.camera::<SonyFr7>(CAMERA).expect("FR7 camera");
         let duration = DriveReport::MAX_DURATION;
@@ -111,8 +117,8 @@ facade_matrix! {
         assert_eq!(fake.take_payloads(), [
             vec![0x81, 1, 0x7e, 4, 0x17, 2, 7, 15, 15, 14, 0xff],
             vec![0x81, 1, 0x7e, 4, 0x17, 0, 0, 0, 0, 0, 0xff],
-            vec![0x81, 1, 0x7e, 4, 0x58, 1, 0xff],
-            vec![0x81, 1, 0x7e, 4, 0x58, 0, 0xff],
+            PRESS.to_vec(),
+            RELEASE.to_vec(),
         ]);
     }
 }
@@ -136,6 +142,66 @@ mod deadlines {
 
     facade_matrix! {
         paused:
+        fn press_survives_preset_and_manual_drive_and_excludes_a_second_press() {
+            let fake = FakeCamera::visca(|_, reply| {
+                reply.reply(frames::ack(1)).reply(frames::complete(1));
+            });
+            let session = open!(fake, fr7()).expect("FR7");
+            let camera = session.camera::<SonyFr7>(CAMERA).expect("FR7 camera");
+            let second = camera.clone();
+            let press = focus::PushAutoFocusPress;
+            let (hold, manual) = together!({
+                wait!(camera.drive_for(&press, INTERVAL * 2)).expect("hold")
+            }, {
+                wait_for_reads!(fake, 2);
+                assert!(matches!(
+                    wait!(second.drive_for(&press, INTERVAL)),
+                    Err(grafton_visca::Error::InvalidRequest { .. })
+                ));
+                assert!(wait!(second.focus().push_auto_focus_press()).is_err());
+                let slot = grafton_visca::types::PresetNumber::new(1).expect("slot");
+                let mut preset = wait!(second.presets().recall(slot)).expect("preset");
+                wait!(preset.applied()).expect("recall applied");
+                wait!(second.drive_for(&focus::Near, INTERVAL * 3)).expect("manual")
+            });
+            for report in [hold, manual] {
+                assert_eq!(report.target, CAMERA);
+                assert!(matches!(report.application, DriveApplication::Applied));
+                assert_eq!(report.stop_reason, DriveStopReason::Expired);
+                assert!(!report.replacement_unconfirmed);
+                assert!(matches!(report.halt.expect("cleanup").focus, HaltOutcome::Applied));
+            }
+            wait!(session.close()).expect("close");
+            assert_eq!(fake.take_payloads(), [
+                PRESS, &[0x81, 1, 4, 0x3f, 2, 1, 0xff], NEAR, RELEASE, FOCUS_STOP
+            ]);
+        }
+
+        fn rejected_release_retains_evidence_and_blocks_repress_until_recovered() {
+            let mut reject = true;
+            let fake = FakeCamera::visca(move |frame, answer| {
+                if frame == RELEASE && std::mem::take(&mut reject) {
+                    answer.reply([0x90, 0x60, 0x41, 0xff]);
+                } else {
+                    answer.reply(frames::ack(1)).reply(frames::complete(1));
+                }
+            });
+            let session = open!(fake, fr7()).expect("FR7");
+            let camera = session.camera::<AnyProfile>(CAMERA).expect("FR7 camera");
+            let press = focus::PushAutoFocusPress;
+            let report = wait!(camera.drive_for(&press, INTERVAL)).expect("hold");
+            assert!(matches!(report.application, DriveApplication::Applied));
+            assert_eq!(report.stop_reason, DriveStopReason::Expired);
+            assert!(matches!(report.halt.expect("release").focus, HaltOutcome::Failed(_)));
+            assert!(wait!(camera.drive_for(&press, INTERVAL)).is_err());
+            let mut recovery = wait!(camera.focus().push_auto_focus_release()).expect("release");
+            wait!(recovery.applied()).expect("recovered");
+            let report = wait!(camera.drive_for(&press, INTERVAL)).expect("next hold");
+            assert!(matches!(report.halt.expect("release").focus, HaltOutcome::Applied));
+            wait!(session.close()).expect("close");
+            assert_eq!(fake.take_payloads(), [PRESS, RELEASE, RELEASE, PRESS, RELEASE]);
+        }
+
         fn shutdown_pumps_the_stop_without_starting_queued_ordinary_work() {
             let fake = FakeCamera::acking(1);
             let config = config().with_tuning(OperationalTuning::new()
@@ -362,4 +428,37 @@ mod abandonment {
     }
 
     runtime_matrix!(abandoned_saturated_drive_preserves_failed_stop);
+
+    async fn abandoned_press_is_released_after_focus_movement<E: Executor>(executor: E) {
+        let fake = FakeCamera::visca(|_, answer| {
+            answer.reply(frames::ack(1)).reply(frames::complete(1));
+        });
+        let session = Session::open(fake.async_wire(), &fr7(), executor.clone())
+            .await
+            .expect("FR7");
+        let camera = session.camera::<SonyFr7>(CAMERA).expect("FR7 camera");
+        let mut hold =
+            Box::pin(camera.drive_for(&focus::PushAutoFocusPress, DriveReport::MAX_DURATION));
+        assert!(futures_lite::future::poll_once(&mut hold).await.is_none());
+        fake.wait_for_reads_async(&executor, 2).await;
+        let position = grafton_visca::types::FocusPosition::new(4096).expect("position");
+        let mut movement = camera.focus().set_position(position).await.expect("focus");
+        movement.applied().await.expect("applied");
+        drop(hold);
+        fake.wait_for_writes_async(&executor, 3).await;
+        session.clone().close().await.expect("close");
+        let reports = session.take_drive_reports();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].stop_reason, DriveStopReason::Abandoned);
+        assert!(matches!(
+            reports[0].halt.as_ref().expect("release").focus,
+            HaltOutcome::Applied
+        ));
+        assert_eq!(
+            fake.take_payloads(),
+            [PRESS, &[0x81, 1, 4, 0x48, 1, 0, 0, 0, 0xff], RELEASE]
+        );
+    }
+
+    runtime_matrix!(abandoned_press_is_released_after_focus_movement);
 }

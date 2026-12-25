@@ -1775,7 +1775,8 @@ pub(crate) struct OwnerState {
     tuning: LiveTuning,
     permits: AdmissionPermitPool,
     active: BTreeMap<RequestId, ActiveRequest>,
-    // At most one confirmed drive per target/axis plus in-flight requests.
+    // One confirmed movement per target/axis, an independent Push AF hold
+    // per target and in-flight requests.
     drives: BTreeMap<RequestId, Box<drives::DrivePlan>>,
     stopping: BTreeMap<RequestId, drives::Stopping>,
     motion: Arc<MotionRegistry>,
@@ -2178,16 +2179,20 @@ impl OwnerState {
         };
         if let Some((target, axes, token, is_stop)) = written_motion {
             self.motion.possibly_written(target, axes, token);
-            if !self.drives.is_empty() || !self.stopping.is_empty() {
-                if let Transmission::Request { wire, .. } = &staged.kind {
+            if let Transmission::Request { wire, .. } = &staged.kind {
+                // An explicit button-up can also resolve an unbounded press,
+                // or recover after a failed timed release.
+                if !self.drives.is_empty()
+                    || !self.stopping.is_empty()
+                    || (is_stop && wire.is_push_af_release())
+                {
                     self.engine.motion_writes.record(
                         staged.request,
-                        super::engine::MotionWrite {
-                            target,
-                            axes,
-                            transmission: staged.transmission,
-                            stop: is_stop.then(|| Arc::clone(wire)),
-                        },
+                        target,
+                        axes,
+                        staged.transmission,
+                        wire,
+                        is_stop,
                     );
                 }
             }

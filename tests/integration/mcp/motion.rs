@@ -398,8 +398,7 @@ async fn polled_settlement_and_motion_are_stability_evidence_only() {
     session.close().await.unwrap();
 }
 
-#[tokio::test(start_paused = true)]
-async fn sony_drives_use_the_matching_high_resolution_stop_and_button_release() {
+async fn fr7_server() -> (FakeCamera, Session, ViscaServer, Client) {
     let fake = FakeCamera::visca(|_, answer| {
         answer.reply([0x90, 0x41, 0xff]).reply([0x90, 0x51, 0xff]);
     });
@@ -417,6 +416,12 @@ async fn sony_drives_use_the_matching_high_resolution_stop_and_button_release() 
         .build()
         .unwrap();
     let client = connect(server.clone(), Operator::default(), true).await;
+    (fake, session, server, client)
+}
+
+#[tokio::test(start_paused = true)]
+async fn sony_drives_use_the_matching_high_resolution_stop_and_button_release() {
+    let (fake, session, server, client) = fr7_server().await;
     for (tool, axis, action) in [
         (
             "visca_drive_zoom_high_resolution",
@@ -708,23 +713,7 @@ async fn shutdown_reports_a_failed_drive_stop_even_when_the_client_disappears() 
 
 #[tokio::test(start_paused = true)]
 async fn a_different_stop_on_the_same_axis_does_not_retire_the_matching_stop() {
-    let fake = FakeCamera::visca(|_, answer| {
-        answer.reply([0x90, 0x41, 0xff]).reply([0x90, 0x51, 0xff]);
-    });
-    let config = SessionConfig::new(ProfileId::SonyFr7.spec().unwrap());
-    let session = Session::open(
-        fake.async_wire(),
-        &config,
-        TokioExecutor::from_current().unwrap(),
-    )
-    .await
-    .unwrap();
-    let server = ViscaServer::builder()
-        .camera("fr7", session.camera::<AnyProfile>(CAMERA).unwrap())
-        .access(Access::Control)
-        .build()
-        .unwrap();
-    let client = connect(server.clone(), Operator::default(), true).await;
+    let (fake, session, server, client) = fr7_server().await;
     let push = &[0x81, 1, 0x7e, 4, 0x58, 1, 0xff][..];
     let release = &[0x81, 1, 0x7e, 4, 0x58, 0, 0xff][..];
     let far = &[0x81, 1, 4, 8, 2, 0xff][..];
@@ -775,4 +764,41 @@ async fn a_different_stop_on_the_same_axis_does_not_retire_the_matching_stop() {
     }
     server.shutdown().await.unwrap();
     session.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn review_mcp_press_then_host_direct_needs_release() {
+    use grafton_visca::types::FocusPosition;
+    let (fake, session, server, client) = fr7_server().await;
+    let host = session.camera::<AnyProfile>(CAMERA).unwrap();
+    let mut hold = Box::pin(result(
+        &client,
+        "visca_hold_auto_focus",
+        json!({"duration_ms":800}),
+    ));
+    tokio::select! {
+        _=sent(&fake,1) => (),
+        _=&mut hold => panic!("hold finished before conflicting move"),
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut movement = host
+        .focus()
+        .set_position(FocusPosition::new(4096).unwrap())
+        .await
+        .unwrap();
+    movement.applied().await.unwrap();
+    let observed = hold.await.structured_content.unwrap();
+    server.shutdown().await.unwrap();
+    session.close().await.unwrap();
+    assert_eq!(
+        fake.take_payloads(),
+        [
+            vec![0x81, 1, 0x7e, 4, 0x58, 1, 0xff],
+            vec![0x81, 1, 4, 0x48, 1, 0, 0, 0, 0xff],
+            vec![0x81, 1, 0x7e, 4, 0x58, 0, 0xff],
+        ]
+    );
+    assert_eq!(observed["applied"], true);
+    assert_eq!(observed["stop_reason"], "expired");
+    assert_eq!(observed["halt_report"]["focus"]["status"], "applied");
 }

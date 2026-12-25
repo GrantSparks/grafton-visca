@@ -308,7 +308,9 @@ macro_rules! camera_facade {
             /// Dropping the async future withdraws pending work or expedites
             /// cleanup after admission. The session retains abandoned reports
             /// for [`Session::take_drive_reports`]. A later confirmed movement
-            /// can supersede the drive. An ACK alone cannot retire its STOP.
+            /// can supersede a movement. Only confirmed release can supersede
+            /// a Push AF hold. Another press on the same target is refused
+            /// until release is confirmed. An ACK alone cannot retire a STOP.
             ///
             /// # Safety
             ///

@@ -1330,7 +1330,15 @@ mod tests {
         envelope: EnvelopeKind,
         transport: crate::runtime::engine::TransportKind,
     ) -> (OwnerHandleCore, OwnerShellCore) {
-        let policy = OwnerPolicy::single_target(
+        owner_with_policy(test_owner_policy(capacity, envelope, transport))
+    }
+
+    fn test_owner_policy(
+        capacity: usize,
+        envelope: EnvelopeKind,
+        transport: crate::runtime::engine::TransportKind,
+    ) -> OwnerPolicy {
+        OwnerPolicy::single_target(
             ProtocolPolicy {
                 capacity: std::num::NonZeroUsize::new(capacity).unwrap(),
                 wire: crate::runtime::engine::WireProtocol::new(
@@ -1355,7 +1363,10 @@ mod tests {
                 control_reserve: 0,
             },
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    fn owner_with_policy(policy: OwnerPolicy) -> (OwnerHandleCore, OwnerShellCore) {
         let state = OwnerState::new(policy, Instant::now()).unwrap();
         let (handle, ends) = OwnerHandleCore::new(&state);
         (handle, OwnerShellCore::new(state, ends))

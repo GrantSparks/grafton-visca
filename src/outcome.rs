@@ -115,7 +115,8 @@ pub enum DriveStopReason {
     Abandoned,
     /// The session or service began orderly shutdown.
     Shutdown,
-    /// A later write confirmed application on this axis.
+    /// A later movement or matching STOP applied. A button hold can only
+    /// be superseded by its matching release.
     Superseded,
     /// No attempt could have taken effect. No STOP was needed.
     NotStarted,

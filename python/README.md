@@ -210,6 +210,12 @@ no uncertain replacement. Catch `DriveError` to inspect its `report`.
   is absent and the replacement may still be moving. An ACK alone keeps
   the previous STOP due. If `replacement_unconfirmed` is true, a later
   movement may have taken effect. Check the camera independently.
+- An FR7 Push AF hold is independent of lens movement. A preset recall,
+  focus move or manual STOP leaves the button release due. A manual
+  drive retains its own STOP. Only a confirmed release, including one
+  selected by `motion.stop_all()`, can supersede the hold. A second press
+  on this target fails admission until release is confirmed. If release
+  fails, check the camera before attempting recovery.
 - Await a drive directly. Cancelling it requests withdrawal before admission
   or expedited STOP afterwards. The caller still receives
   `asyncio.CancelledError`. The session retains the result even when
