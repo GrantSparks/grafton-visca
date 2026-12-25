@@ -986,8 +986,11 @@ scope for any reason. If the async path must survive cancellation, hold a
 guard that submits the STOP through a channel or a detached task from its own
 `Drop`, or bound the movement at the camera instead of at the future.
 
-Both forms are demonstrated end to end in `examples/operation_handles.rs` and
-`examples/operation_handles_async.rs`.
+For a timed movement, see the current usage guide on
+[`Camera::drive_for`](usage_2_0.md#bounded-continuous-motion). The owner
+retains the STOP even if the caller disappears. See
+[`operation_handles.rs`](../examples/operation_handles.rs) and
+[`operation_handles_async.rs`](../examples/operation_handles_async.rs).
 
 ## Values, optional features, and internal modules
 

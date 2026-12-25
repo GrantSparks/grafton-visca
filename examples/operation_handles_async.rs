@@ -1,14 +1,16 @@
 //! Move a PTZOptics G2 using Tokio operation handles. Pass the camera
 //! address on the command line or set `VISCA_CAMERA_ADDR`.
 
+#[path = "support/drive.rs"]
+mod drive;
 mod support;
 
 use std::{env, time::Duration};
 
 use grafton_visca::{
-    profiles::PtzOpticsG2, r#async::Camera, r#async::CameraSession, runtime::TokioRuntime,
-    types::AffectedAxes, types::IdleWait, types::PanSpeed, types::PanTiltDirection,
-    types::PanTiltSpeed, types::TiltSpeed, Error,
+    command::pan_tilt, profiles::PtzOpticsG2, r#async::Camera, r#async::CameraSession,
+    runtime::TokioRuntime, types::AffectedAxes, types::IdleWait, types::PanSpeed,
+    types::PanTiltDirection, types::PanTiltSpeed, types::TiltSpeed, Error,
 };
 
 use support::finish_session;
@@ -28,18 +30,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn movement(camera: &Camera<PtzOpticsG2>) -> Result<(), Error> {
-    // Home has a target position. The zoom drive continues after application.
     camera.pan_tilt().home().await?.settled().await?;
-    camera.zoom().tele().await?.applied().await?;
-    camera.zoom().stop().await?.applied().await?;
 
-    bounded_drive(camera).await?;
+    // The owner takes the drive and its STOP together. Keep the area clear.
+    let up = pan_tilt::Drive::new(
+        PanTiltDirection::Up,
+        PanTiltSpeed::new(PanSpeed::new(6)?, TiltSpeed::new(6)?),
+    );
+    let report = camera.drive_for(&up, Duration::from_millis(250)).await?;
+    drive::inspect(report)?;
 
-    // Detaching leaves the zoom running until the explicit STOP.
-    camera.zoom().tele().await?.detach();
-    tokio::time::sleep(Duration::from_millis(250)).await;
-    camera.zoom().stop().await?.applied().await?;
-
+    // STOP application alone cannot establish physical rest.
     camera
         .motion()
         .wait_until_idle(IdleWait::new(
@@ -48,27 +49,4 @@ async fn movement(camera: &Camera<PtzOpticsG2>) -> Result<(), Error> {
         ))
         .await?;
     Ok(())
-}
-
-/// Attempts a STOP after `drive_up` returns either `Ok` or `Err`.
-/// A panic or a dropped future can skip this cleanup. To cover those paths,
-/// arrange for a separate task to send the STOP, or bound motion at the camera.
-async fn bounded_drive(camera: &Camera<PtzOpticsG2>) -> Result<(), Error> {
-    let result = drive_up(camera).await;
-    if let Ok(mut stop) = camera.pan_tilt().stop().await {
-        let _ = stop.applied().await;
-    }
-    result
-}
-
-async fn drive_up(camera: &Camera<PtzOpticsG2>) -> Result<(), Error> {
-    let mut drive = camera
-        .pan_tilt()
-        .drive(
-            PanTiltDirection::Up,
-            PanTiltSpeed::new(PanSpeed::new(6)?, TiltSpeed::new(6)?),
-        )
-        .await?;
-    tokio::time::sleep(Duration::from_millis(250)).await;
-    drive.applied().await
 }

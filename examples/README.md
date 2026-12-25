@@ -53,8 +53,8 @@ The selected profile supplies its default port. [Transports and ports by model](
 
 | Example | Feature | What it does |
 | --- | --- | --- |
-| [operation_handles](operation_handles.rs) | — | Wait for a move, detach a drive, and send STOP on scope exit. |
-| [operation_handles_async](operation_handles_async.rs) | `runtime-tokio` | Await movement and send STOP on success and error returns. |
+| [operation_handles](operation_handles.rs) | — | Wait for a move and inspect the owner's timed drive and STOP report. |
+| [operation_handles_async](operation_handles_async.rs) | `runtime-tokio` | Await movement and inspect a timed drive with owner-managed STOP. |
 | [concurrent_control](concurrent_control.rs) | `runtime-tokio` | Read power during a zoom drive. |
 | [dyn_quickstart](dyn_quickstart.rs) | `runtime-tokio` | Select the G2 profile at runtime, home the camera, and stop the zoom. |
 | [preset_demo](preset_demo.rs) | — | Store, recall, or clear a preset, e.g. `-- 192.0.2.10 recall 1`. |

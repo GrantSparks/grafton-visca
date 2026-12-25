@@ -286,20 +286,26 @@ impl OwnerShellCore {
     /// A busy receive lane need never select a timer. Check owner-held
     /// deadlines between turns, preserving receive-first ordering for
     /// buffered replies and at raw correlation release gates.
-    #[cfg(feature = "mcp")]
     pub(super) fn due_drive(
         &mut self,
         now: Instant,
         driver: &mut impl RetainedStreamInput,
     ) -> Option<OwnerEvent> {
-        if self.state.drives.is_empty()
-            || !self.state.raw_correlation_releases_due(now).is_empty()
-            || driver.has_ready_buffered_input()
-        {
-            return None;
+        if !self.state.stopping.is_empty() {
+            self.state.collect_drive_stops(Ok(now));
         }
-        let halt = self.state.due_drive(now)?;
-        Some(OwnerEvent::Cancellation(CancellationBoundary::Halt(halt)))
+        if !self.state.drives.is_empty()
+            && self.state.raw_correlation_releases_due(now).is_empty()
+            && !driver.has_ready_buffered_input()
+        {
+            if let Some(halt) = self.state.due_drive(now) {
+                return Some(OwnerEvent::Cancellation(CancellationBoundary::Halt(halt)));
+            }
+        }
+        (self.state.engine.draining_drives
+            && self.state.stopping.is_empty()
+            && self.state.drives.is_empty())
+        .then_some(OwnerEvent::Shutdown)
     }
 
     /// Plan one turn at `now`, the instant the shell sampled for it.
@@ -452,7 +458,11 @@ impl OwnerShellCore {
         };
         match event {
             OwnerEvent::Shutdown | OwnerEvent::Admission(Err(_)) => {
-                self.terminate(ShutdownReason::Explicit, selected_at)
+                if self.state.begin_drive_shutdown() {
+                    TurnStep::Done(TurnOutcome::Continue)
+                } else {
+                    self.terminate(ShutdownReason::Explicit, selected_at)
+                }
             }
             OwnerEvent::Cancellation(CancellationBoundary::Halt(halt)) => {
                 let accepted = halt
@@ -464,6 +474,7 @@ impl OwnerShellCore {
                                 &self.state.motion,
                                 halt.prepared.target,
                                 halt.prepared.axes,
+                                halt.reply.is_owned(),
                             )
                             .map(|cutoff| (cutoff, remaining))
                             .map_err(|error| AdmissionRejection {
@@ -503,6 +514,10 @@ impl OwnerShellCore {
             }
             OwnerEvent::Control(control) => {
                 self.handle_control(control, selected_at);
+                TurnStep::Done(TurnOutcome::Continue)
+            }
+            OwnerEvent::Admission(Ok(admission)) if self.state.engine.draining_drives => {
+                admission.reject(Error::RuntimeShutdown);
                 TurnStep::Done(TurnOutcome::Continue)
             }
             OwnerEvent::Admission(Ok(admission)) => self.admit(admission, selected_at, engine_turn),
@@ -559,7 +574,7 @@ impl OwnerShellCore {
                     remaining,
                     engine_turn,
                 );
-                let _ = halt.reply.try_send(Ok(receipt));
+                halt.reply.admitted(&mut self.state, receipt);
                 TurnStep::Drive {
                     effects,
                     then: Resume::done(TurnOutcome::Continue),
@@ -691,6 +706,7 @@ impl OwnerShellCore {
             Some(cause) => cause,
             None => self.lifecycle.conclusion_error(),
         };
+        self.state.collect_drive_stops(Err(&boundary_error));
         self.lifecycle.publish_terminal(boundary_error.clone());
         self.flush_pre_admission_rejections(true);
         if let Some(retained) = self.coordinator.take_retained() {
@@ -1044,7 +1060,6 @@ impl OwnerShellCore {
                 let verdict = self.state.admit_in_turn(&turn, request, permit, observer);
                 let _ = reply.try_send(verdict);
             }
-            #[cfg(feature = "mcp")]
             AdmissionReplySink::Drive { plan, reply } => {
                 let verdict = self.state.admit_in_turn(&turn, request, permit, observer);
                 if let Ok(admitted) = &verdict {
@@ -1107,9 +1122,7 @@ impl OwnerShellCore {
     fn handle_control(&mut self, control: ControlBoundary, now: Instant) {
         self.flush_pre_admission_rejections(true);
         match control {
-            #[cfg(feature = "mcp")]
-            ControlBoundary::DriveChanged => {}
-            ControlBoundary::FlushAdmissionRejections => {}
+            ControlBoundary::DriveChanged | ControlBoundary::FlushAdmissionRejections => {}
             #[cfg(all(test, any(feature = "runtime-tokio", feature = "runtime-smol")))]
             ControlBoundary::Snapshot(reply) => {
                 let _ = reply.try_send(self.snapshot());
@@ -1189,7 +1202,6 @@ impl OwnerShellCore {
             }
             while let Ok(control) = self.receivers.control.try_recv() {
                 match control {
-                    #[cfg(feature = "mcp")]
                     ControlBoundary::DriveChanged => {}
                     ControlBoundary::FlushAdmissionRejections => {
                         self.flush_pre_admission_rejections(true);
@@ -1263,6 +1275,7 @@ impl Drop for OwnerShellCore {
             self.lifecycle.publish_terminal(cause);
         }
         let error = self.lifecycle.fail_closed();
+        self.state.collect_drive_stops(Err(&error));
 
         // The explicit normal-path drain may race with a sender that was
         // already admitted. A final drain closes that residual window before
@@ -1285,6 +1298,8 @@ impl Drop for OwnerShellCore {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::panic, clippy::unwrap_used)]
+
+    mod drive_model;
 
     use super::super::boundary::OwnerHandleCore;
     use super::super::{DiagnosticEvent, OwnerPolicy};
@@ -1798,7 +1813,7 @@ mod tests {
                     budget: Duration::from_secs(1),
                 },
                 claim: AdmissionValidity::until(Instant::now() + Duration::from_secs(1)).into(),
-                reply,
+                reply: reply.into(),
             }))
             .unwrap();
         let (reply, controlled) = flume::bounded(1);
@@ -2106,7 +2121,7 @@ mod tests {
                 budget: Duration::from_secs(1),
             },
             claim: AdmissionValidity::until(now + Duration::from_secs(1)).into(),
-            reply,
+            reply: reply.into(),
         });
         handle.shutdown().unwrap();
         let step = core.handle(OwnerEvent::Cancellation(halt), &mut Datagrams, now, false);
@@ -2158,7 +2173,7 @@ mod tests {
                         budget: Duration::from_millis(10),
                     },
                     claim: validity.into(),
-                    reply,
+                    reply: reply.into(),
                 }))
                 .unwrap();
             replies.push(receiver);
@@ -2249,7 +2264,7 @@ mod tests {
                     budget: Duration::from_secs(1),
                 },
                 claim: AdmissionValidity::until(deadline).into(),
-                reply,
+                reply: reply.into(),
             }))
             .unwrap();
         // This arrives after halt enqueue but before owner acceptance. It

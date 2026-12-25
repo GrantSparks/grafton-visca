@@ -1,14 +1,16 @@
 //! Move a PTZOptics G2 using blocking operation handles. Pass the camera
 //! address on the command line or set `VISCA_CAMERA_ADDR`.
 
+#[path = "support/drive.rs"]
+mod drive;
 mod support;
 
-use std::{env, thread::sleep, time::Duration};
+use std::{env, time::Duration};
 
 use grafton_visca::{
-    blocking::Camera, blocking::CameraSession, profiles::PtzOpticsG2, types::AffectedAxes,
-    types::IdleWait, types::PanSpeed, types::PanTiltDirection, types::PanTiltSpeed,
-    types::TiltSpeed, Error,
+    blocking::Camera, blocking::CameraSession, command::pan_tilt, profiles::PtzOpticsG2,
+    types::AffectedAxes, types::IdleWait, types::PanSpeed, types::PanTiltDirection,
+    types::PanTiltSpeed, types::TiltSpeed, Error,
 };
 
 use support::finish_session;
@@ -26,41 +28,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Attempts a pan/tilt STOP on scope exit, including an early return or panic.
-/// `Drop` cannot return a STOP error.
-struct StopPanTiltOnExit<'a> {
-    camera: &'a Camera<PtzOpticsG2>,
-}
-
-impl Drop for StopPanTiltOnExit<'_> {
-    fn drop(&mut self) {
-        if let Ok(mut stop) = self.camera.pan_tilt().stop() {
-            let _ = stop.applied();
-        }
-    }
-}
-
 fn movement(camera: &Camera<PtzOpticsG2>) -> Result<(), Error> {
-    // Home has a target position. The zoom drive continues after application.
     camera.pan_tilt().home()?.settled()?;
-    camera.zoom().tele()?.applied()?;
-    camera.zoom().stop()?.applied()?;
 
-    {
-        let _stop_on_exit = StopPanTiltOnExit { camera };
-        let mut drive = camera.pan_tilt().drive(
-            PanTiltDirection::Up,
-            PanTiltSpeed::new(PanSpeed::new(6)?, TiltSpeed::new(6)?),
-        )?;
-        sleep(Duration::from_millis(250));
-        drive.applied()?;
-    }
+    // The owner takes the drive and its STOP together. Keep the area clear.
+    let up = pan_tilt::Drive::new(
+        PanTiltDirection::Up,
+        PanTiltSpeed::new(PanSpeed::new(6)?, TiltSpeed::new(6)?),
+    );
+    let report = camera.drive_for(&up, Duration::from_millis(250))?;
+    drive::inspect(report)?;
 
-    // Detaching leaves the zoom running until the explicit STOP.
-    camera.zoom().tele()?.detach();
-    sleep(Duration::from_millis(250));
-    camera.zoom().stop()?.applied()?;
-
+    // STOP application alone cannot establish physical rest.
     camera.motion().wait_until_idle(IdleWait::new(
         AffectedAxes::PAN_TILT,
         Duration::from_secs(30),

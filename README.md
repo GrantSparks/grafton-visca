@@ -99,7 +99,7 @@ for your runtime.
 ## Working with cameras
 
 - **Connect and configure.** Open a single camera, address several cameras on a serial bus, or supply your own transport. [Usage guide](docs/usage_2_0.md)
-- **Control movement.** `applied()` waits for protocol completion. Targeted moves also offer `settled()` for profile-specific evidence of rest. Dropping a handle lets the command continue. End continuous motion with an explicit STOP. [Blocking example](examples/operation_handles.rs) · [Tokio example](examples/operation_handles_async.rs)
+- **Control movement.** `applied()` waits for protocol completion. Targeted moves also offer `settled()` for profile-specific evidence of rest. Dropping a handle lets the command continue. Use [`drive_for`](docs/usage_2_0.md#bounded-continuous-motion) for timed movement. Unbounded drives require an explicit STOP. [Blocking example](examples/operation_handles.rs) · [Tokio example](examples/operation_handles_async.rs)
 - **Build an application.** Browse the [example catalog](examples/README.md), [API reference](https://docs.rs/grafton-visca), and [error recovery guide](docs/observability_and_recovery.md).
 - **Upgrade from 1.x.** [2.0 migration guide](docs/migration_2_0.md) · [Changelog](CHANGELOG.md)
 - **Contribute a fix or camera profile.** [Contributor guide](CONTRIBUTING.md)

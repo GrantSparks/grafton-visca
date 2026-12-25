@@ -59,6 +59,8 @@ pub enum Settlement {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum HaltOutcome {
+    /// A bounded drive selected a different axis. No STOP was requested here.
+    NotRequested,
     /// The profile has no typed STOP for this axis.
     Unsupported,
     /// This axis's STOP was applied; this is protocol evidence, not physical feedback.
@@ -79,6 +81,79 @@ pub struct HaltReport {
     pub zoom: HaltOutcome,
     /// Focus STOP result.
     pub focus: HaltOutcome,
+}
+
+/// Application evidence when a bounded drive finishes. A socket
+/// acknowledgement alone never establishes application.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum DriveApplication {
+    /// The camera confirmed application of the drive.
+    Applied,
+    /// No conclusive application result was available when the report was issued.
+    Unconfirmed,
+    /// The request failed. Inspect the error's certainty before retrying.
+    Failed(crate::Error),
+}
+
+/// Why the owner retired a bounded drive or began its matching STOP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(export))]
+#[non_exhaustive]
+pub enum DriveStopReason {
+    /// Queue time and execution used the requested duration.
+    Expired,
+    /// A drive attempt failed and may have affected the camera.
+    DriveFailed,
+    /// The caller stopped observing after admission.
+    Abandoned,
+    /// The session or service began orderly shutdown.
+    Shutdown,
+    /// A later write confirmed application on this axis.
+    Superseded,
+    /// No attempt could have taken effect. No STOP was needed.
+    NotStarted,
+}
+
+/// Evidence for one owner-managed continuous drive.
+///
+/// The drive and STOP are independent protocol outcomes. Even an applied
+/// STOP does not establish physical rest. Verify motion independently after
+/// an uncertain write, missing reply, replacement or failed STOP.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+#[must_use = "inspect drive application and the matching STOP outcome"]
+pub struct DriveReport {
+    /// Unique admission identity within the session.
+    pub id: crate::operation::OperationId,
+    /// Individual camera addressed on this connection.
+    pub target: crate::types::IndividualCameraId,
+    /// The mechanism driven and, when necessary, stopped.
+    pub axes: crate::types::AffectedAxes,
+    /// Requested upper bound on drive time, including queueing.
+    pub duration: std::time::Duration,
+    /// Protocol evidence for the original movement.
+    pub application: DriveApplication,
+    /// Reason the obligation ended or the owner initiated its STOP.
+    pub stop_reason: DriveStopReason,
+    /// A later overlapping write may have applied when the STOP became due.
+    pub replacement_unconfirmed: bool,
+    /// The matching STOP or release. Only the selected axis was requested.
+    /// Absent for a confirmed replacement or a drive that never started.
+    pub halt: Option<HaltReport>,
+}
+
+impl DriveReport {
+    /// Shortest accepted duration, one millisecond.
+    pub const MIN_DURATION: std::time::Duration = std::time::Duration::from_millis(1);
+    /// Longest accepted duration, ten seconds.
+    pub const MAX_DURATION: std::time::Duration = std::time::Duration::from_secs(10);
 }
 
 impl Settlement {
@@ -111,12 +186,12 @@ impl HaltReport {
         }
     }
     /// Explicitly collapses the report to its first supported-axis failure.
-    /// Unsupported axes are skipped. Inspect the fields to retain every outcome.
+    /// Unsupported and unrequested axes are skipped. Inspect the fields to retain every outcome.
     pub fn into_result(self) -> Result<(), crate::Error> {
         for result in [self.pan_tilt, self.zoom, self.focus] {
             match result {
                 HaltOutcome::Failed(error) => return Err(error),
-                HaltOutcome::Unsupported | HaltOutcome::Applied => {}
+                HaltOutcome::NotRequested | HaltOutcome::Unsupported | HaltOutcome::Applied => {}
             }
         }
         Ok(())

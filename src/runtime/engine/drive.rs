@@ -6,6 +6,18 @@ use crate::{
     AffectedAxes,
 };
 
+impl BuiltinCommand {
+    /// Select the exact matching STOP using the same reviewed families as
+    /// stop_all, including menu navigation and Push AF release.
+    pub(crate) fn drive_stop(self) -> Option<StopCommand> {
+        if self.is_pan_tilt_drive() && !self.classification().is_stop() {
+            Some(StopCommand::PanTiltStop)
+        } else {
+            DriveFamily::for_command(self).map(DriveFamily::stop)
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct DriveHistory {
     // An unacknowledged ordinary command uses one of the target's two command
@@ -89,8 +101,7 @@ impl DriveFamily {
         usize::from(self.axis() == AffectedAxes::FOCUS)
     }
 
-    #[cfg(feature = "mcp")]
-    pub(crate) fn stop(self) -> StopCommand {
+    fn stop(self) -> StopCommand {
         match self {
             Self::Zoom => StopCommand::ZoomStop,
             Self::Focus => StopCommand::FocusStop,
@@ -115,8 +126,7 @@ impl DriveFamily {
         }
     }
 
-    #[cfg(feature = "mcp")]
-    pub(crate) fn for_command(command: BuiltinCommand) -> Option<Self> {
+    fn for_command(command: BuiltinCommand) -> Option<Self> {
         [Self::Zoom, Self::HighResolution, Self::Focus, Self::PushAf]
             .into_iter()
             .find(|family| family.commands().contains(&command))

@@ -118,7 +118,7 @@ fn with_verification(mut value: Value, verification: Value) -> Value {
 }
 
 pub(super) fn stop_all(target: &Target, report: HaltReport) -> Value {
-    let value = with_verification(halt(report, false), target.halt_verification());
+    let value = with_verification(halt(report), target.halt_verification());
     scoped(target, "motion", value)
 }
 
@@ -136,12 +136,10 @@ pub(super) fn command(target: &Target, row: &Row, requested: &Object, mut value:
     scoped(target, row.group.name(), value)
 }
 
-pub(super) fn halt(report: HaltReport, drive: bool) -> Value {
+pub(super) fn halt(report: HaltReport) -> Value {
     let axis = |outcome: HaltOutcome| match outcome {
         HaltOutcome::Applied => json!({"status":"applied"}),
-        // A timed drive prepares exactly one verified STOP. No request
-        // was made for either of the other axes.
-        HaltOutcome::Unsupported if drive => json!({"status":"not_requested"}),
+        HaltOutcome::NotRequested => json!({"status":"not_requested"}),
         HaltOutcome::Unsupported => json!({"status":"unsupported"}),
         HaltOutcome::Failed(error) => failure(&error),
     };
@@ -354,8 +352,9 @@ pub(super) fn output_schema(id: ToolId, forms: &[(&Form, &str)]) -> Object {
                         statuses.push("admitted");
                     }
                     if drive {
-                        properties["stop_reason"] = json!({"enum":["expired","drive_failed","abandoned","shutdown","superseded","not_started"]});
-                        properties["duration_ms"] = json!({"type":"integer","minimum":1});
+                        properties["stop_reason"] =
+                            schema::shape::<crate::operation::DriveStopReason>();
+                        properties["duration_ms"] = schema::drive_duration();
                         properties["replacement_unconfirmed"] = json!({"type":"boolean"});
                         statuses.extend(["completed", "partial_failure", "unconfirmed"]);
                     }

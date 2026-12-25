@@ -136,7 +136,7 @@ async fn timed_out_operation_before_admission_never_writes() {
 
 /// Expiry belongs to the owner even when every caller and supervisor
 /// disappears after admission. No new boundary is needed to wake it.
-#[cfg(feature = "mcp")]
+#[cfg(feature = "runtime-tokio")]
 #[tokio::test(start_paused = true)]
 async fn drive_deadline_issues_stop_with_no_observers() {
     let (handle, actor) =
@@ -159,12 +159,9 @@ async fn drive_deadline_issues_stop_with_no_observers() {
     let harness = harness();
     let actor_task = tokio::spawn(actor.run(harness.driver));
     let duration = Duration::from_millis(500);
-    let deadline = handle.deadline_after(duration).unwrap();
-    let (claim, admission) = handle.begin_drive(prepared, halt, deadline).unwrap();
-    let (watch, drive) = admission.wait().await.unwrap();
-    claim.complete();
-    drop(watch);
+    let (claim, admission) = handle.begin_drive(prepared, halt, duration).unwrap();
     harness.started.recv_async().await.unwrap();
+    claim.complete();
     harness
         .gates
         .send_async(Ok(TransmissionMeta::Known))
@@ -178,7 +175,13 @@ async fn drive_deadline_issues_stop_with_no_observers() {
         ]))
         .await
         .unwrap();
-    drive.wait().await.unwrap();
+    // Do not advance past the in-flight write timeout before the actor
+    // has consumed the scripted write result and completion.
+    assert!(matches!(
+        admission.queued.0.recv_async().await,
+        Some(crate::runtime::engine::CommandOutcome::Applied)
+    ));
+    drop(admission);
     tokio::time::advance(duration).await;
     tokio::time::timeout(Duration::from_millis(100), harness.started.recv_async())
         .await
@@ -203,11 +206,21 @@ async fn drive_deadline_issues_stop_with_no_observers() {
         .unwrap();
     handle.shutdown().unwrap();
     actor_task.await.unwrap();
+    let reports = handle.take_drive_reports();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(
+        reports[0].stop_reason,
+        crate::operation::DriveStopReason::Expired
+    );
+    assert!(matches!(
+        reports[0].halt.as_ref().unwrap().zoom,
+        crate::HaltOutcome::Applied
+    ));
 }
 
-/// An MCP request can leave while its independent drive supervisor still
+/// A caller can leave while an independent observer still
 /// owns the reply channel. A live receiver alone cannot authorize motion.
-#[cfg(feature = "mcp")]
+#[cfg(feature = "runtime-tokio")]
 #[tokio::test(start_paused = true)]
 async fn withdrawn_or_expired_drive_never_writes_even_with_a_live_cleanup_task() {
     for withdraw in [true, false] {
@@ -231,8 +244,7 @@ async fn withdrawn_or_expired_drive_never_writes_even_with_a_live_cleanup_task()
             )
             .unwrap();
         let duration = Duration::from_millis(50);
-        let deadline = handle.deadline_after(duration).unwrap();
-        let (claim, admission) = handle.begin_drive(prepared, halt, deadline).unwrap();
+        let (claim, admission) = handle.begin_drive(prepared, halt, duration).unwrap();
         assert_eq!(handle.core.admissions.len(), 1);
         let mut claim = Some(claim);
         if withdraw {
@@ -244,7 +256,7 @@ async fn withdrawn_or_expired_drive_never_writes_even_with_a_live_cleanup_task()
         let harness = harness();
         let writes = Arc::clone(&harness.writes);
         let actor_task = tokio::spawn(actor.run(harness.driver));
-        assert!(admission.wait().await.is_err());
+        assert!(handle.observe_drive(admission).await.is_err());
         drop(claim);
         let metrics = handle.metrics().await.unwrap();
         assert_eq!(metrics.admitted, 0);

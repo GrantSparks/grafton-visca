@@ -21,7 +21,6 @@ macro_rules! owner_turn_driver {
                 // A handoff may let time advance or boundaries arrive. Plan
                 // only after it, using this shell's selected clock.
                 let now = self.io.now();
-                #[cfg(feature = "mcp")]
                 if let Some(event) = self.core.due_drive(now, &mut driver) {
                     self.handle_event(event, &mut driver, now, false) $($await)*;
                     continue;

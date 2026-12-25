@@ -8,12 +8,16 @@
 # the command spacing and envelope kind. Its other internal feature cfgs are test-only,
 # and none apply to any of the listed tests or the helpers they use.
 #
+# The drive replacement model supplies explicit owner events and instants.
+# It uses no executor, transport adapter, diagnostic stream or MCP feature.
+#
 # So the feature matrix runs them in exactly one leg (`ENGINE_MODEL_TEST_LEG`
 # in `test-all-features.sh`) and skips them, by exact name, in every other;
 # that script fails a leg in which any of them ran where it should not, or did
 # not run where it should, so a rename turns the matrix red instead of
 # silently dropping the test.
 readonly ENGINE_MODEL_TESTS=(
+    "runtime::owner::shell::tests::drive_model::replacement_interleavings_preserve_wire_order"
     "runtime::engine::tests::arbitrary_stale_and_reordered_inputs_preserve_invariants"
     "runtime::engine::tests::generated_invariant_properties::arbitrary_ordered_and_stale_inputs_preserve_invariants_property"
     "runtime::engine::tests::raw_stream_model::randomized_stream_sessions_bind_every_answer_to_its_originator"

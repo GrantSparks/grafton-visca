@@ -1800,7 +1800,7 @@ fn caller_halt_timeouts_record_each_stop_before_enqueue_or_owner_claim() {
                             budget: PROMPTLY,
                         },
                         claim: AdmissionValidity::until(now + PROMPTLY).into(),
-                        reply,
+                        reply: reply.into(),
                     }))
                     .unwrap();
             }

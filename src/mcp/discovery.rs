@@ -12,7 +12,6 @@ use crate::types::AffectedAxes;
 use serde_json::{json, Value};
 use std::{collections::BTreeSet, time::Duration};
 
-pub(super) const MAX_DRIVE_MS: u64 = 10_000;
 pub(super) const MAX_WAIT_MS: u64 = 60_000;
 pub(super) const AXES: [(&str, AffectedAxes); 5] = [
     ("pan_tilt", AffectedAxes::PAN_TILT),
@@ -430,7 +429,7 @@ impl Target {
             if row.drive().is_some() {
                 form = form.field(
                     "duration_ms",
-                    schema::describe("motion", "duration_ms", integer(1, MAX_DRIVE_MS)),
+                    schema::describe("motion", "duration_ms", schema::drive_duration()),
                     true,
                 );
             } else if row.selectable_wait() {

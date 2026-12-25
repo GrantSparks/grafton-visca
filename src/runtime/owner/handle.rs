@@ -222,6 +222,29 @@ macro_rules! owner_handle_methods {
                 pending.receipt(reply, configured_timeout)
             }
 
+            pub(crate) fn begin_drive(
+                &self,
+                prepared: crate::prepared::PreparedOperation<crate::completion::AppliedOnly>,
+                halt: crate::prepared::PreparedHalt,
+                duration: std::time::Duration,
+            ) -> Result<(super::drives::DriveClaim<'_>, super::drives::DriveAdmission), crate::Error> {
+                self.off_worker("drive_for")?;
+                self.core.begin_drive(prepared, halt, duration, self.now())
+            }
+
+            pub(crate) $($async)* fn observe_drive(
+                &self,
+                admission: super::drives::DriveAdmission,
+            ) -> Result<crate::operation::DriveReport, crate::Error> {
+                let (_completion, reply) = admission.queued;
+                self.boundary_reply(&reply) $($await)* ??;
+                self.boundary_reply(&admission.end) $($await)* ?.receive()
+            }
+
+            pub(crate) fn take_drive_reports(&self) -> Vec<crate::operation::DriveReport> {
+                self.core.drive_reports.take()
+            }
+
             /// Orders one owner halt: older declared motion is fenced and
             /// every supported STOP is admitted under one deadline measured
             /// from `started`; the report carries each axis's outcome.
@@ -250,7 +273,7 @@ macro_rules! owner_handle_methods {
                     super::halt::HaltBoundary {
                         prepared,
                         claim,
-                        reply,
+                        reply: reply.into(),
                     },
                 );
                 let answer = loop {

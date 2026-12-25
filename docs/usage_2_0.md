@@ -522,6 +522,53 @@ reply happen in one synchronous owner turn: dropping after admission detaches
 observation, even if the caller has not yet received the handle. It does not
 cancel admitted hardware work.
 
+### Bounded continuous motion
+
+Use `Camera::drive_for` for a movement lasting 1 ms through 10 s. Both
+static and runtime-selected cameras validate the typed drive, speed and
+matching STOP or release before sending. The owner counts queueing time
+against the duration and suppresses expired attempts, including retries.
+
+```rust,no_run
+use grafton_visca::{blocking::Camera, command::zoom, operation::DriveReport, profiles::AnyProfile};
+use std::time::Duration;
+
+fn zoom_in(camera: &Camera<AnyProfile>) -> grafton_visca::Result<DriveReport> {
+    camera.drive_for(&zoom::Tele, Duration::from_millis(250))
+}
+```
+
+The async equivalent is `camera.drive_for(&zoom::Tele, duration).await?`.
+The same call accepts a directional `pan_tilt::Drive`, supported menu
+navigation, variable or high-resolution zoom, near/far focus and a Push AF
+press. See the [blocking](../examples/operation_handles.rs) and
+[Tokio](../examples/operation_handles_async.rs) examples.
+
+- An admission error means there is no drive to observe. After admission,
+  inspect `application`, `stop_reason` and the selected axis in `halt`
+  independently. Other axes report `NotRequested`. A conclusive rejection or
+  unwritten drive (`NotStarted`) leaves an earlier STOP intact.
+- A later confirmed movement or matching STOP can supersede the drive.
+  `Superseded` and `NotStarted` have no halt report. An ACK alone cannot
+  retire a STOP. If `replacement_unconfirmed` is true, check the camera
+  before continuing. The STOP may have interrupted another move.
+- Dropping the async future before admission withdraws the drive. Afterwards
+  it requests an expedited STOP. A running session owner can make progress
+  even if the caller never polls again. Use `session.take_drive_reports()`
+  to drain abandoned reports, including failed STOPs. Each occupies a slot
+  until collected. A full queue rejects new bounded drives.
+- Orderly shutdown expedites pending STOPs. Close a session clone to await
+  teardown and keep the original for collecting reports. Preserve both
+  teardown errors and motion evidence. A successful close alone cannot tell
+  you whether a STOP succeeded.
+
+The deadline schedules cleanup. Pacing, outstanding writes and replies can
+delay it. A stalled owner runtime, process termination, power loss or
+transport failure can prevent delivery. Keep the area clear and verify
+physical rest independently, even after an applied STOP. Use
+`camera.motion().stop_all()` for an explicit urgent halt and inspect each
+axis before deciding how to recover.
+
 ### Model-specific controls
 
 The profile determines which methods and values you can use. For example,

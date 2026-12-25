@@ -104,7 +104,6 @@ impl Core {
         true
     }
 
-    #[cfg(feature = "mcp")]
     fn due_drive<D>(&self, _now: Instant, _driver: &mut D) -> Option<OwnerEvent> {
         None
     }
