@@ -1,8 +1,9 @@
 """Blocking camera views backed by one native owner per connection."""
 
 import json
+from collections import Counter
 from collections.abc import Callable, Iterable
-from threading import Condition, Lock
+from threading import Condition, RLock, get_ident
 from types import TracebackType
 from typing import Generic, ParamSpec, Self, TypeVar
 
@@ -39,9 +40,9 @@ class _Owner:
             plan.registrations(),
             plan.capacity,
         )
-        self._close_lock = Lock()
+        self._close_lock = RLock()
         self._drives = Condition()
-        self._observing = 0
+        self._observing: Counter[int] = Counter()
         self.reports: _Reports = _Reports(self.native)
         self.closed: bool = False
         self.close_error: BaseException | None = None
@@ -57,18 +58,29 @@ class _Owner:
         *args: _P.args,
         **kwargs: _P.kwargs,
     ) -> DriveReport:
+        thread = get_ident()
         with self._drives:
             self.check()
-            self._observing += 1
+            self._observing[thread] += 1
         try:
             return _receive_one(_call(submit, *args, **kwargs))
         finally:
             with self._drives:
-                self._observing -= 1
+                self._observing[thread] -= 1
+                if not self._observing[thread]:
+                    del self._observing[thread]
                 if not self._observing:
                     self._drives.notify_all()
 
     def close(self) -> None:
+        # A signal handler cannot wait for the drive it interrupted. Check
+        # before joining another closer, which may already be waiting for us.
+        with self._drives:
+            if get_ident() in self._observing:
+                raise RuntimeError(
+                    "Cannot close this session from its active drive. "
+                    "Unwind the drive first, then close from the outer context."
+                )
         # Only closers wait for each other. A read can be blocked in Rust while
         # another thread requests shutdown, which wakes pending work.
         with self._close_lock:
@@ -84,7 +96,7 @@ class _Owner:
             # Shutdown expedites cleanup. Wait for Python conversion or
             # abandonment before taking the final snapshot.
             with self._drives:
-                self._drives.wait_for(lambda: self._observing == 0)
+                self._drives.wait_for(lambda: not self._observing)
             try:
                 self.reports.check_close(failure)
             except BaseException as exc:
@@ -111,7 +123,7 @@ class _Session:
         return self._owner.close_error
 
     def close(self) -> None:
-        """Close the entire connection and wait for transport release."""
+        """Wait for transport release. Unwind this thread's drives before closing."""
         self._owner.close()
 
     def __enter__(self) -> Self:
@@ -323,6 +335,10 @@ class Focus(_View):
     def stop(self) -> AppliedOperation:
         """Submit a manual focus STOP."""
         return AppliedOperation(self._owner, _call(self._live.focus_stop))
+
+    def push_auto_focus_release(self) -> AppliedOperation:
+        """Release Push AF on this camera. Call applied() to confirm button-up."""
+        return AppliedOperation(self._owner, _call(self._live.push_auto_focus_release))
 
 
 class Presets(_View):

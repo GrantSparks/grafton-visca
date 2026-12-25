@@ -36,6 +36,7 @@ from grafton_visca import (
     Camera,
     Certainty,
     DriveApplication,
+    DriveCleanup,
     DriveError,
     DriveStopReason,
     FocusDirection,
@@ -113,16 +114,18 @@ class RecorderTests(unittest.TestCase):
 
 class DriveTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "linux", "disposable SIGINT probe")
-    def test_interrupt_preserves_failed_stop(self):
+    def test_interrupt_preserves_stop_and_refuses_reentrant_close(self):
         # The watchdog expires before the drive's original deadline.
         probe = Path(__file__).with_name("interrupt.py")
-        result = subprocess.run(
-            [sys.executable, "-I", "-B", str(probe)],
-            timeout=8,
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        for flags in [(), ("--close-in-handler",), ("--close-in-handler", "--confirm")]:
+            with self.subTest(flags=flags):
+                result = subprocess.run(
+                    [sys.executable, "-I", "-B", str(probe), *flags],
+                    timeout=8,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_close_waits_for_failed_conversion_after_stop(self):
         for reject in (False, True):
@@ -201,6 +204,7 @@ class DriveTests(unittest.TestCase):
                     FocusDirection.FAR, duration=1, speed=-1
                 ),
                 lambda: camera.focus.push_auto_focus_for(duration=1),
+                camera.focus.push_auto_focus_release,
                 lambda: camera.pan_tilt.drive_for(
                     PanTiltDirection.UP, duration=1, pan_speed=255, tilt_speed=255
                 ),
@@ -210,12 +214,14 @@ class DriveTests(unittest.TestCase):
             for view, method in [
                 (camera.zoom, "tele"),
                 (camera.focus, "near"),
+                (camera.focus, "push_auto_focus_press"),
                 (camera.pan_tilt, "drive"),
             ]:
                 self.assertFalse(hasattr(view, method))
             self.assertEqual(peer.writes, [])
             report = camera.zoom.drive_for(ZoomDirection.OUT, duration=0.1505)
             self.assertEqual(report.duration_seconds, 0.151)
+            self.assertEqual(report.cleanup, DriveCleanup.ZOOM_STOP)
             self.assertEqual(peer.writes, [WIDE, ZOOM_STOP])
 
     def test_axis_specific_stops_and_button_release(self):
@@ -227,6 +233,8 @@ class DriveTests(unittest.TestCase):
             pan.raise_for_failure()
             focus.raise_for_failure()
             self.assertEqual((pan.axes, focus.axes), (Axes.PAN_TILT, Axes.FOCUS))
+            self.assertEqual(pan.cleanup, DriveCleanup.PAN_TILT_STOP)
+            self.assertEqual(focus.cleanup, DriveCleanup.FOCUS_STOP)
             self.assertEqual(
                 peer.writes,
                 [
@@ -246,6 +254,8 @@ class DriveTests(unittest.TestCase):
             hold = camera.focus.push_auto_focus_for(duration=0.18)
             zoom.raise_for_failure()
             hold.raise_for_failure()
+            self.assertEqual(zoom.cleanup, DriveCleanup.ZOOM_HIGH_RESOLUTION_STOP)
+            self.assertEqual(hold.cleanup, DriveCleanup.PUSH_AUTO_FOCUS_RELEASE)
             self.assertEqual(
                 peer.writes,
                 [
@@ -291,6 +301,8 @@ class DriveTests(unittest.TestCase):
         ):
             report = camera.zoom.drive_for(ZoomDirection.IN, duration=1)
             self.assertEqual(report.stop_reason, DriveStopReason.NOT_STARTED)
+            self.assertEqual(report.cleanup, DriveCleanup.ZOOM_STOP)
+            self.assertFalse(report.stop_applied)
             self.assertEqual(report.application, DriveApplication.FAILED)
             self.assertIsNotNone(report.failure)
             self.assertIsNone(report.halt)

@@ -107,6 +107,12 @@ macro_rules! camera_methods {
                 })
             }
 
+            fn push_auto_focus_release<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+                self.run(py, |camera| $($task)* {
+                    camera.focus().push_auto_focus_release() $($wait)* .map($applied::from)
+                })
+            }
+
             fn pan_tilt_drive<'py>(
                 &self, py: Python<'py>, direction: &str, pan_speed: i64, tilt_speed: i64, seconds: f64,
             ) -> PyResult<Bound<'py, PyAny>> {

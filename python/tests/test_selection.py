@@ -50,6 +50,7 @@ class WheelSelection(unittest.TestCase):
             "python/tests/test_async.py",
             "python/tests/test_blocking.py",
             "python/tests/test_drives.py",
+            "python/tests/test_drives_fr7.py",
             "python/tests/test_motion.py",
             "python/tests/test_selection.py",
             "src/camera/profile_registry.rs",

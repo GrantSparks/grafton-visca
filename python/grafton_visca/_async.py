@@ -454,6 +454,12 @@ class AsyncFocus(_View):
         """Submit a manual focus STOP."""
         return AsyncAppliedOperation(self._owner, await _acall(self._live.focus_stop))
 
+    async def push_auto_focus_release(self) -> AsyncAppliedOperation:
+        """Release Push AF on this camera. Await applied() to confirm button-up."""
+        return AsyncAppliedOperation(
+            self._owner, await _acall(self._live.push_auto_focus_release)
+        )
+
 
 class AsyncPresets(_View):
     """Stored camera positions."""

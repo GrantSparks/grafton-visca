@@ -339,6 +339,10 @@ class MotionTests(unittest.TestCase):
             self.assertEqual(report.zoom.status, HaltStatus.FAILED)
             self.assertEqual(report.zoom.failure.kind, ErrorKind.INVALID_PARAMETER)
             self.assertEqual(report.focus.status, HaltStatus.APPLIED)
+            self.assertEqual(report.focus_stop, report.focus)
+            self.assertEqual(
+                report.push_auto_focus_release.status, HaltStatus.UNSUPPORTED
+            )
             self.assertEqual(peer.writes, [PAN_STOP, ZOOM_STOP, FOCUS_STOP])
         with Peer(lambda _: (ACK,)) as peer:
             with Camera.tcp(peer.address, profile=G2) as camera:

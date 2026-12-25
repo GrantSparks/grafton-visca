@@ -28,8 +28,15 @@ The Python 0.1.0 package has an independent release cycle. See the
 - Bounded Python pan/tilt, zoom and focus drives use the Rust owner's
   monotonic deadline and matching STOP. Blocking interruptions and async
   cancellation preserve abandoned reports and cleanup failures through
-  session close. Each retained report occupies a bounded session slot
-  until drained (#1168, #1170, #1171).
+  session close. `DriveReport.cleanup` identifies the planned action.
+  Each retained report occupies a bounded session slot until drained
+  (#1168, #1170, #1171, #1181).
+- Both Python facades expose `focus.push_auto_focus_release()` for
+  same-session button-up recovery. Wait for application to confirm
+  release before starting another bounded hold (#1180).
+- Blocking Python `close()` raises `RuntimeError` when called from its
+  own active drive. A signal handler can unwind the drive and leave
+  teardown to the surrounding context (#1182).
 - Blocking and async cameras now accept typed, bounded movements through
   `Camera::drive_for`. The session owner schedules the matching STOP or
   release, including on caller loss and orderly shutdown. Inspect separate
@@ -51,7 +58,7 @@ The Python 0.1.0 package has an independent release cycle. See the
 ### Changed
 
 - An urgent halt covers manual focus and a held Push AF button together.
-  Rust and MCP retain the combined focus result and expose each action's
+  Rust, Python and MCP retain the combined focus result and expose each action's
   outcome. Each independent path has a control slot, up to four per target.
   The two zoom encodings still share one slot (#1178, #1179).
 - CI and publication now use `actions/checkout` v7.0.1, and CI uploads artifacts

@@ -29,6 +29,7 @@ from ._blocking import (
 from ._connection import Target
 from ._drive import (
     DriveApplication,
+    DriveCleanup,
     DriveError,
     DriveReport,
     DriveStopReason,
@@ -100,6 +101,7 @@ __all__ = [
     "Certainty",
     "ConcurrentWaitError",
     "DriveApplication",
+    "DriveCleanup",
     "DriveError",
     "DriveReport",
     "DriveStopReason",
