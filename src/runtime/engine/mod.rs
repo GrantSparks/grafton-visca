@@ -5268,20 +5268,17 @@ trait EngineMethods: EngineAccess {
         {
             return Err("ended session retains stream learning or release work".into());
         }
-        // The owner pools admission permits. Audit the bounds the engine
-        // relies on: per-target entries and ordinary inquiry occupancy.
+        // Only STOPs can use a control or cleanup permit. All inquiries
+        // and ordinary commands, including queued work, share a single
+        // session budget regardless of target.
         let mut target_entries = PerTarget::<usize>::default();
-        let mut inquiry_occupancy = PerTarget::<(usize, bool)>::default();
+        let mut ordinary_entries = 0;
         for entry in self.entries.values() {
             let target = entry.request.context().target;
             target_entries[target] += 1;
+            ordinary_entries += usize::from(!entry.request.is_stop());
             if self.targets[target].policy.is_none() {
                 return Err("entry target was never registered".into());
-            }
-            if entry.request.is_inquiry() {
-                let (in_flight, ready) = &mut inquiry_occupancy[target];
-                *in_flight += usize::from(entry.lifecycle().is_live_inquiry());
-                *ready |= matches!(entry.lifecycle(), Lifecycle::Ready { .. });
             }
             if !entry.lifecycle().accepts_reply(entry.reply_family()) {
                 return Err("request reply class disagrees with lifecycle phase".into());
@@ -5299,6 +5296,9 @@ trait EngineMethods: EngineAccess {
                 return Err("queued previous attempt disagrees with retry history".into());
             }
         }
+        if ordinary_entries > self.policy.capacity.get() {
+            return Err("ordinary admission capacity exceeded".into());
+        }
         self.mode().ledger().check_disputes()?;
         for (index, state) in self.targets.iter() {
             let policy = &state.policy;
@@ -5306,12 +5306,6 @@ trait EngineMethods: EngineAccess {
                 continue;
             };
             let target = index;
-            let (inquiries, ready) = inquiry_occupancy[target];
-            if inquiries > self.policy.capacity.get()
-                || (ready && inquiries == self.policy.capacity.get())
-            {
-                return Err("inquiry occupancy exceeds ordinary admission capacity".into());
-            }
             let admissible =
                 target_admission_bound(self.policy.capacity.get(), policy.control_reserve)
                     .ok_or("target admission bound overflow")?;
