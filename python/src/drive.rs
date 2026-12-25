@@ -61,6 +61,7 @@ fn report(value: &DriveReport) -> String {
         "target": value.target.value(),
         "axes": value.axes,
         "duration_seconds": value.duration.as_secs_f64(),
+        "cleanup": value.cleanup,
         "application": application,
         "failure": failure,
         "stop_reason": value.stop_reason,

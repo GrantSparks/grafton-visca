@@ -174,8 +174,11 @@ Dropping the receipt detaches observation. Use `pan_tilt.stop()`,
 an applied-only receipt. For an emergency halt call
 `camera.motion.stop_all()`. Its urgent path fences older queued movement.
 Inspect `pan_tilt`, `zoom` and `focus` in the resulting `HaltReport` even
-after one success. A failed axis retains its own `failure`. An unsupported
-axis may need separate intervention. Verify rest independently.
+after one success. On an FR7 the same halt can send both a manual lens STOP
+and a Push AF release. Inspect `focus_stop` and `push_auto_focus_release`
+separately. Each has its own `status` and `failure`. If either fails,
+`focus.status` is `HaltStatus.FAILED`. An action can also be
+`NOT_REQUESTED` or `UNSUPPORTED`. Verify rest independently.
 
 ## Asyncio and cancellation
 
@@ -259,10 +262,14 @@ queueing against the duration and schedules STOP on its monotonic clock.
 Pacing and transport delays can extend the time to physical application.
 
 `DriveReport` includes the session-local `id`, camera `target`, `axes`,
-`duration_seconds` after rounding, `application`, any drive `failure`,
+`duration_seconds` after rounding, `cleanup`, `application`, any drive `failure`,
 `stop_reason`, `replacement_unconfirmed` and the separate `halt` report.
-Check both sides. A drive can be unconfirmed while its STOP applied, or
-the camera can confirm the drive and fail to answer STOP.
+`cleanup` identifies the planned `DriveCleanup` even when no command was
+sent. It distinguishes `ZOOM_STOP` from `ZOOM_HIGH_RESOLUTION_STOP` and
+`FOCUS_STOP` from `PUSH_AUTO_FOCUS_RELEASE` in drained reports.
+Check `stop_applied` and `halt` for evidence. A drive can be unconfirmed
+while its STOP applied, or the camera can confirm the drive and fail to
+answer STOP.
 `raise_for_failure()` requires confirmed drive and STOP application with
 no uncertain replacement. Catch `DriveError` to inspect its `report`.
 
@@ -276,22 +283,28 @@ no uncertain replacement. Catch `DriveError` to inspect its `report`.
 - An FR7 Push AF hold is independent of lens movement. A preset recall,
   focus move or manual STOP leaves the button release due. A manual
   drive retains its own STOP. Only a confirmed release, including one
-  selected by `motion.stop_all()`, can supersede the hold. A second press
-  on this target fails admission until release is confirmed. If release
-  fails, check the camera before attempting recovery.
+  sent by `motion.stop_all()`, can supersede the hold. A second press on
+  this target fails admission until release is confirmed. See
+  [recovering Push AF](#recovering-push-af) before retrying.
 - Await an async drive directly. Cancellation requests withdrawal before
   admission or expedited STOP afterwards and preserves `asyncio.CancelledError`.
   A blocking drive checks for Python signals during the wait. On the main
   thread Ctrl-C raises `KeyboardInterrupt` and requests the same cleanup.
   A blocked interpreter or a signal handler that delays or suppresses the
   exception can delay interruption. The owner keeps the original deadline.
-- Each drive reserves a result slot before submission. A successful handoff
-  releases it. Interruption, cancellation or failed conversion leaves each
-  completed report in the session, even if STOP had already finished.
+- A custom SIGINT handler can raise `KeyboardInterrupt` to unwind the
+  blocking drive. Let the surrounding `with` block close the camera, or
+  call `close()` in an outer `finally`. Calling `close()` on the same
+  session from the interrupted drive raises `RuntimeError` before starting
+  shutdown. A different thread can still close the connection and wait
+  for the observer to finish handing off the report.
+- Each drive reserves cleanup capacity before moving and a result slot
+  until successful handoff. Interruption, cancellation or failed conversion
+  leaves each completed report in the session, even if STOP had finished.
   Drain regularly with `camera.take_drive_reports()` to free these slots for
   **all** addresses. The limit is the session's ordinary capacity plus its
-  urgent reserves. At the limit, new bounded drives raise `QueueFull`
-  before movement. Urgent STOP and close remain available.
+  urgent reserves (four for an FR7). At the limit, new bounded drives
+  raise `QueueFull` before movement. Urgent STOP and close remain available.
 - A live async session accepts drains only on its owning loop, including
   while closing. After `close()` or `await camera.aclose()` finishes,
   drain from any thread to include outstanding cleanup. A report can be
@@ -308,6 +321,34 @@ stall, lost connection or loss of power can prevent delivery. On raw
 TCP and serial, correlation assumes a first answer to every request in
 wire order. Missing or reordered first answers can defeat attribution.
 Check the camera independently if any outcome is uncertain.
+
+### Recovering Push AF
+
+If the FR7 rejected button-up or its reply was lost, check the camera
+and the report before intervening. Keep the original session open.
+`focus.stop()` only stops manual focus. To send button-up alone, even
+after a later manual drive, use the applied-only operation below.
+
+```python
+# Blocking
+release = camera.focus.push_auto_focus_release()
+release.applied()
+```
+
+```python
+# Asyncio
+release = await camera.focus.push_auto_focus_release()
+await release.applied()
+```
+
+An observation timeout leaves the receipt available for another wait.
+A rejection or missing confirmation keeps the next hold blocked. Once
+release is confirmed, `focus.push_auto_focus_for(duration=...)` is
+available again. It is the only way to press the button in Python.
+After teardown, `take_drive_reports()` can still identify the failure,
+but you can no longer submit recovery commands on that connection.
+
+### Timing and hardware
 
 The tests use scripted peers and the Rust camera simulator. Register
 readback demonstrates protocol state only. The simulator cannot establish

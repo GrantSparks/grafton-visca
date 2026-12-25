@@ -79,11 +79,13 @@ class HaltOutcome:
 
 @dataclass(frozen=True, slots=True)
 class HaltReport:
-    """All three axis outcomes. Even an applied STOP cannot prove physical rest."""
+    """Axis outcomes and individual focus actions. Either failure fails focus."""
 
     pan_tilt: HaltOutcome
     zoom: HaltOutcome
     focus: HaltOutcome
+    focus_stop: HaltOutcome
+    push_auto_focus_release: HaltOutcome
 
 
 def _halt(data: dict[str, Any]) -> HaltReport:
@@ -94,4 +96,10 @@ def _halt(data: dict[str, Any]) -> HaltReport:
             HaltStatus(axis["status"]), _failure(failure) if failure else None
         )
 
-    return HaltReport(outcome("pan_tilt"), outcome("zoom"), outcome("focus"))
+    return HaltReport(
+        pan_tilt=outcome("pan_tilt"),
+        zoom=outcome("zoom"),
+        focus=outcome("focus"),
+        focus_stop=outcome("focus_stop"),
+        push_auto_focus_release=outcome("push_auto_focus_release"),
+    )

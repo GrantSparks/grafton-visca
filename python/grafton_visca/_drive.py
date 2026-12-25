@@ -40,6 +40,16 @@ class PanTiltDirection(StrEnum):
     DOWN_RIGHT = "down_right"
 
 
+class DriveCleanup(StrEnum):
+    """Planned cleanup. Only the halt outcome shows whether it applied."""
+
+    PAN_TILT_STOP = "pan_tilt_stop"
+    ZOOM_STOP = "zoom_stop"
+    ZOOM_HIGH_RESOLUTION_STOP = "zoom_high_resolution_stop"
+    FOCUS_STOP = "focus_stop"
+    PUSH_AUTO_FOCUS_RELEASE = "push_auto_focus_release"
+
+
 class DriveApplication(StrEnum):
     """Application of the drive itself, independent of STOP."""
 
@@ -68,6 +78,7 @@ class DriveReport:
     target: int
     axes: Axes
     duration_seconds: float
+    cleanup: DriveCleanup
     application: DriveApplication
     failure: Failure | None
     stop_reason: DriveStopReason
@@ -79,12 +90,14 @@ class DriveReport:
         """Whether the camera confirmed the matching STOP or button release."""
         if self.halt is None:
             return False
-        axis = {
-            Axes.PAN_TILT: self.halt.pan_tilt,
-            Axes.ZOOM: self.halt.zoom,
-            Axes.FOCUS: self.halt.focus,
-        }[self.axes]
-        return axis.status is HaltStatus.APPLIED
+        outcome = {
+            DriveCleanup.PAN_TILT_STOP: self.halt.pan_tilt,
+            DriveCleanup.ZOOM_STOP: self.halt.zoom,
+            DriveCleanup.ZOOM_HIGH_RESOLUTION_STOP: self.halt.zoom,
+            DriveCleanup.FOCUS_STOP: self.halt.focus_stop,
+            DriveCleanup.PUSH_AUTO_FOCUS_RELEASE: self.halt.push_auto_focus_release,
+        }[self.cleanup]
+        return outcome.status is HaltStatus.APPLIED
 
     def raise_for_failure(self) -> None:
         """Require confirmed drive and STOP with no unresolved replacement."""
@@ -104,7 +117,7 @@ class DriveError(Exception):
         super().__init__(
             f"Drive {report.id} on camera {report.target} ({report.axes.name}) "
             f"ended with {report.stop_reason}, application={report.application}, "
-            f"STOP applied={report.stop_applied}, "
+            f"cleanup={report.cleanup}, STOP applied={report.stop_applied}, "
             f"replacement unconfirmed={report.replacement_unconfirmed}"
         )
 
@@ -119,6 +132,7 @@ def _report(raw: str) -> DriveReport:
         target=data["target"],
         axes=Axes(data["axes"]),
         duration_seconds=data["duration_seconds"],
+        cleanup=DriveCleanup(data["cleanup"]),
         application=DriveApplication(data["application"]),
         failure=_failure(data["failure"]) if data["failure"] else None,
         stop_reason=DriveStopReason(data["stop_reason"]),

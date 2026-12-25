@@ -20,7 +20,12 @@ async def async_zoom_in(camera: AsyncCamera) -> DriveReport:
 
 async def run_async(address: str, profile: Profile) -> None:
     async with AsyncCamera.tcp(address, profile=profile) as camera:
-        print(await async_zoom_in(camera))
+        show(await async_zoom_in(camera))
+
+
+def show(report: DriveReport) -> None:
+    print(f"Camera {report.target} drive {report.id} ended with {report.stop_reason}")
+    print(f"Planned {report.cleanup}, confirmed={report.stop_applied}")
 
 
 if __name__ == "__main__":
@@ -33,4 +38,4 @@ if __name__ == "__main__":
         asyncio.run(run_async(args.address, profile))
     else:
         with Camera.tcp(args.address, profile=profile) as camera:
-            print(zoom_in(camera))
+            show(zoom_in(camera))

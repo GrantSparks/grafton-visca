@@ -37,6 +37,7 @@ LINUX_ONLY = {
     "python/tests/test_async.py",
     "python/tests/test_blocking.py",
     "python/tests/test_drives.py",
+    "python/tests/test_drives_fr7.py",
     "python/tests/test_motion.py",
     "python/tests/test_selection.py",
 }
@@ -339,7 +340,7 @@ def validate(tmp, release):
         run(*suite, cwd=tmp, timeout=90)
         if release:
             for _ in range(5):
-                run(*suite, "-p", "test_drives.py", cwd=tmp, timeout=45)
+                run(*suite, "-p", "test_drives*.py", cwd=tmp, timeout=45)
     if release:
         release.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(wheel, release / wheel.name)

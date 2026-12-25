@@ -86,5 +86,7 @@ pub fn halt(report: &HaltReport) -> Value {
         "pan_tilt":axis(&report.pan_tilt),
         "zoom":axis(&report.zoom),
         "focus":axis(&report.focus),
+        "focus_stop":axis(report.focus_stop()),
+        "push_auto_focus_release":axis(report.push_auto_focus_release()),
     })
 }
