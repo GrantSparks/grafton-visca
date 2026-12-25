@@ -35,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - FR7 Push AF holds retain their own release through focus movement and
   preset recall. The owner rejects another press on the same camera until
   release is confirmed (#1169).
+- Python motion commands require explicit numeric inputs and check angles
+  before narrowing. Rust exposes the selected mount's absolute and relative
+  degree bounds through `TargetRegistration` (#1172).
 
 ### Changed
 

@@ -167,6 +167,46 @@ impl TargetRegistration {
             .map(|geometry| geometry.tilt_range_degrees(self.mount))
     }
 
+    /// Returns the inclusive absolute ranges in degrees, ordered as pan and tilt.
+    ///
+    /// The selected installation determines the tilt bounds. Returns an error
+    /// when the profile has no coordinate conversion.
+    ///
+    /// ```
+    /// use grafton_visca::{config::{MountPosition, TargetRegistration}, profiles::ProfileId};
+    /// let profile = ProfileId::SonyFr7.spec()?;
+    /// let target = TargetRegistration::new(profile.capabilities().default_camera_id, profile)
+    ///     .with_mount(MountPosition::Ceiling)?;
+    /// let [pan, tilt] = target.pan_tilt_position_ranges_degrees()?;
+    /// assert_eq!(pan, -170.0..=170.0);
+    /// assert_eq!(tilt, -210.0..=15.0);
+    /// # Ok::<(), grafton_visca::Error>(())
+    /// ```
+    pub fn pan_tilt_position_ranges_degrees(&self) -> Result<[RangeInclusive<f32>; 2]> {
+        self.pan_tilt_coordinates()?
+            .degree_ranges(crate::profiles::CoordinateKind::Position)
+    }
+
+    /// Returns the inclusive relative ranges in degrees, ordered as pan and tilt.
+    ///
+    /// Offsets use each axis's raw span before endpoint rounding. These bounds
+    /// describe a request, independent of the camera's current position.
+    /// Returns an error when the profile has no coordinate conversion.
+    ///
+    /// ```
+    /// use grafton_visca::{config::TargetRegistration, profiles::ProfileId};
+    /// let profile = ProfileId::SonyFr7.spec()?;
+    /// let target = TargetRegistration::new(profile.capabilities().default_camera_id, profile);
+    /// let [pan, tilt] = target.pan_tilt_offset_ranges_degrees()?;
+    /// assert!(pan.contains(&200.0));
+    /// assert_eq!(tilt, -225.0..=225.0);
+    /// # Ok::<(), grafton_visca::Error>(())
+    /// ```
+    pub fn pan_tilt_offset_ranges_degrees(&self) -> Result<[RangeInclusive<f32>; 2]> {
+        self.pan_tilt_coordinates()?
+            .degree_ranges(crate::profiles::CoordinateKind::Offset)
+    }
+
     pub(crate) fn pan_tilt_coordinates(&self) -> Result<crate::profiles::TargetPanTiltCoordinates> {
         let geometry = self
             .profile
@@ -255,6 +295,14 @@ mod tests {
             )
         );
         assert_eq!(target.mount(), Some(MountPosition::Ceiling));
+        assert_eq!(
+            target.pan_tilt_position_ranges_degrees().expect("position"),
+            [-170.0..=170.0, -210.0..=15.0]
+        );
+        assert_eq!(
+            target.pan_tilt_offset_ranges_degrees().expect("offset"),
+            [-340.0..=340.0, -225.0..=225.0]
+        );
         assert!(absolute(target, 0.0, 15.0).is_ok());
         assert!(absolute(target, 0.0, -210.0).is_ok());
         assert!(absolute(target, 0.0, 80.0).is_err());

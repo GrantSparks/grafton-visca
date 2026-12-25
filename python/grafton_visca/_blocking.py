@@ -17,10 +17,10 @@ from ._drive import (
     _pan_tilt_args,
     _receive_one,
     _Reports,
-    _seconds,
     _zoom_args,
 )
 from ._errors import _call
+from ._inputs import _code, _move_args, _number
 from ._motion import CancellationOutcome, HaltReport, Settlement, _halt, _settlement
 from ._profiles import Mount, Profile
 from ._values import FocusPosition, PanTiltPosition, PowerStatus, ZoomPosition
@@ -219,10 +219,7 @@ class PanTilt(_View):
             _call(
                 self._live.pan_tilt_move,
                 False,
-                pan_degrees,
-                tilt_degrees,
-                pan_speed,
-                tilt_speed,
+                *_move_args(pan_degrees, tilt_degrees, pan_speed, tilt_speed),
             ),
         )
 
@@ -240,10 +237,7 @@ class PanTilt(_View):
             _call(
                 self._live.pan_tilt_move,
                 True,
-                pan_degrees,
-                tilt_degrees,
-                pan_speed,
-                tilt_speed,
+                *_move_args(pan_degrees, tilt_degrees, pan_speed, tilt_speed),
             ),
         )
 
@@ -273,7 +267,9 @@ class Zoom(_View):
 
     def set_position(self, zoom_code: int) -> TargetedOperation:
         """Submit an exact lens register code within the profile limits."""
-        return TargetedOperation(self._owner, _call(self._live.set_zoom, zoom_code))
+        return TargetedOperation(
+            self._owner, _call(self._live.set_zoom, _code(zoom_code, "zoom_code"))
+        )
 
     def drive_for(
         self,
@@ -303,7 +299,9 @@ class Focus(_View):
 
     def set_position(self, focus_code: int) -> TargetedOperation:
         """Submit a direct focus register code."""
-        return TargetedOperation(self._owner, _call(self._live.set_focus, focus_code))
+        return TargetedOperation(
+            self._owner, _call(self._live.set_focus, _code(focus_code, "focus_code"))
+        )
 
     def infinity(self) -> TargetedOperation:
         """Request infinity focus where supported."""
@@ -318,7 +316,9 @@ class Focus(_View):
 
     def push_auto_focus_for(self, *, duration: float) -> DriveReport:
         """Hold Push Auto Focus for a bounded duration in seconds, then release."""
-        return self._owner.drive(self._live.push_auto_focus, _seconds(duration))
+        return self._owner.drive(
+            self._live.push_auto_focus, _number(duration, "duration")
+        )
 
     def stop(self) -> AppliedOperation:
         """Submit a manual focus STOP."""
@@ -330,7 +330,9 @@ class Presets(_View):
 
     def recall(self, number: int) -> TargetedOperation:
         """Recall a zero-based preset supported by this camera."""
-        return TargetedOperation(self._owner, _call(self._live.recall, number))
+        return TargetedOperation(
+            self._owner, _call(self._live.recall, _code(number, "number"))
+        )
 
 
 class Motion(_View):

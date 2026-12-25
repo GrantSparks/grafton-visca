@@ -76,8 +76,24 @@ Keep the entire movement area clear. Use `pan_tilt.home()`,
 tilt_speed=…)`, `pan_tilt.relative(...)`, `zoom.set_position(zoom_code)`,
 `focus.set_position(focus_code)`, `focus.infinity()` or
 `presets.recall(number)` where supported. Speeds are exact protocol codes
-and presets are zero-based. Rust validates the selected profile, mount and
-ranges before dispatch.
+and presets are zero-based. Zero is a valid preset and can be a valid
+lens code. Choose the target deliberately.
+
+Both facades accept built-in `int` for lens codes, speeds and preset numbers,
+and built-in `int` or `float` for degrees and drive durations in seconds.
+Convert other numeric types explicitly. Booleans and numeric subclasses
+raise a `TypeError` naming the parameter. Boolean options such as
+`high_resolution` still take `True` or `False`. Integers outside signed
+64-bit storage for a code or too large to convert to a float for degrees
+or duration raise `OverflowError`.
+
+Rust checks finite angles at Python precision against the selected profile
+and mount before rounding. Absolute positions use the inclusive limits in
+`profile.pan_tilt.pan_degrees` and `profile.pan_tilt.tilt_for(mount).degrees`
+where available. Relative moves use the signed span of each raw axis before
+endpoint rounding. An offset within that span does not guarantee room to
+move from the current position. Unsupported or out-of-range requests raise
+`ViscaError`. These validation failures send no command.
 
 [The movement example](examples/movement.py) waits twice on one receipt.
 

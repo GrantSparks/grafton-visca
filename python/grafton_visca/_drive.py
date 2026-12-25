@@ -7,6 +7,7 @@ from threading import Lock
 
 from . import _native
 from ._errors import Failure, _failure
+from ._inputs import _code, _number
 from ._motion import HaltReport, HaltStatus, _halt
 from ._values import Axes
 
@@ -173,24 +174,17 @@ class _Reports:
             raise BaseExceptionGroup("VISCA session cleanup failed", errors)
 
 
-def _seconds(duration: float) -> float:
-    if type(duration) not in (int, float):
-        raise TypeError("duration must be a number of seconds")
-    return duration
-
-
-def _speed(speed: int) -> int:
-    if type(speed) is not int:
-        raise TypeError("speed must be an integer protocol code")
-    return speed
-
-
 def _pan_tilt_args(
     direction: PanTiltDirection, pan_speed: int, tilt_speed: int, duration: float
 ) -> tuple[str, int, int, float]:
     if not isinstance(direction, PanTiltDirection):
         raise TypeError("direction must be a PanTiltDirection")
-    return direction.value, _speed(pan_speed), _speed(tilt_speed), _seconds(duration)
+    return (
+        direction.value,
+        _code(pan_speed, "pan_speed"),
+        _code(tilt_speed, "tilt_speed"),
+        _number(duration, "duration"),
+    )
 
 
 def _zoom_args(
@@ -200,9 +194,9 @@ def _zoom_args(
         raise TypeError("direction must be a ZoomDirection")
     return (
         direction is ZoomDirection.IN,
-        _speed(speed) if speed is not None else None,
+        _code(speed, "speed") if speed is not None else None,
         high_resolution,
-        _seconds(duration),
+        _number(duration, "duration"),
     )
 
 
@@ -213,6 +207,6 @@ def _focus_args(
         raise TypeError("direction must be a FocusDirection")
     return (
         direction is FocusDirection.NEAR,
-        _speed(speed) if speed is not None else None,
-        _seconds(duration),
+        _code(speed, "speed") if speed is not None else None,
+        _number(duration, "duration"),
     )
