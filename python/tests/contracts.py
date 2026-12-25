@@ -16,6 +16,7 @@ from grafton_visca import (
     PowerStatus,
     Profile,
     Settlement,
+    Target,
     TargetedOperation,
     ZoomDirection,
     ZoomPosition,
@@ -23,6 +24,10 @@ from grafton_visca import (
 
 
 def camera_api(camera: Camera) -> None:
+    assert_type(camera.target, Target)
+    camera.target = camera.target  # type: ignore[misc]
+    camera.zoom = camera.zoom  # type: ignore[misc]
+    camera.motion = camera.motion  # type: ignore[misc]
     assert_type(camera.power.status(), PowerStatus)
     assert_type(camera.pan_tilt.position(), PanTiltPosition)
     assert_type(camera.zoom.position(), ZoomPosition)
@@ -47,6 +52,10 @@ def camera_api(camera: Camera) -> None:
 async def async_api(host: str, profile: Profile) -> None:
     async with AsyncCamera.tcp(host, profile=profile) as camera:
         assert_type(camera, AsyncCamera)
+        assert_type(camera.target, Target)
+        camera.target = camera.target  # type: ignore[misc]
+        camera.zoom = camera.zoom  # type: ignore[misc]
+        camera.motion = camera.motion  # type: ignore[misc]
         assert_type(await camera.power.status(), PowerStatus)
         assert_type(await camera.pan_tilt.position(), PanTiltPosition)
         assert_type(await camera.zoom.position(), ZoomPosition)

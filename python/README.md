@@ -57,6 +57,12 @@ with SerialBus.open("/dev/ttyUSB0", targets=[Target(1, g2), Target(2, g2)]) as b
     print(bus.camera(2).zoom.position())
 ```
 
+The camera's `target`, `power`, `pan_tilt`, `zoom`, `focus`, `presets` and
+`motion` properties are read-only. Each camera keeps the same control views
+and the canonical registry profile for its lifetime. If earlier code assigned
+another target or copied a control between cameras, select the other endpoint
+with `bus.camera(id)` instead. This also applies to `AsyncSerialBus`.
+
 Views retain the owner. Closing any camera on a bus closes the entire
 connection. `close()` is idempotent, wakes pending work and waits for transport
 teardown. Using a closed view raises `SessionClosed`. If the context body and
@@ -68,6 +74,28 @@ Catch `ViscaError` and inspect `kind`, `stage`, `certainty`, `recovery` and
 `retry_after_seconds`. Where the protocol gives no stage or certainty the
 corresponding value is `None`. Only `Recovery.RESUBMIT` permits repeating
 a command. Reconcile an uncertain result by checking current state.
+
+Keep cameras, control views and receipts in the process that opened them.
+A worker can raise a `ViscaError` or `DriveError` through a process pool.
+The supervisor receives the structured failure or complete drive report,
+including any exception notes. For example, when the worker has closed its
+session, a supervisor can arrange a fresh inquiry before deciding what to do.
+
+```python
+from grafton_visca import DriveError, Recovery, ViscaError
+
+try:
+    result = future.result()
+except ViscaError as error:
+    if error.recovery is Recovery.RECONCILE:
+        request_state_check(error.operation_id, error.axes)
+    raise
+except DriveError as error:
+    request_state_check(error.report.id, error.report.axes)
+    raise
+```
+
+Here `request_state_check` is application code. It must not replay the move.
 
 ## Movement and recovery
 

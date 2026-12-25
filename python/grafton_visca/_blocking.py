@@ -31,7 +31,7 @@ _P = ParamSpec("_P")
 class _Owner:
     def __init__(self, plan: _Connection) -> None:
         self.plan = plan
-        self.native = _call(
+        self.native: _native.Session = _call(
             _native.Session,
             plan.transport,
             plan.endpoint,
@@ -42,8 +42,8 @@ class _Owner:
         self._close_lock = Lock()
         self._drives = Condition()
         self._observing = 0
-        self.reports = _Reports(self.native)
-        self.closed = False
+        self.reports: _Reports = _Reports(self.native)
+        self.closed: bool = False
         self.close_error: BaseException | None = None
 
     def check(self) -> None:
@@ -348,14 +348,49 @@ class Camera(_Session):
 
     def __init__(self, owner: _Owner, target: Target) -> None:
         super().__init__(owner)
-        self.target = target
+        self._target = target
         camera = _call(owner.native.camera, target.camera_id)
-        self.power = Power(owner, camera)
-        self.pan_tilt = PanTilt(owner, camera)
-        self.zoom = Zoom(owner, camera)
-        self.focus = Focus(owner, camera)
-        self.presets = Presets(owner, camera)
-        self.motion = Motion(owner, camera)
+        self._power = Power(owner, camera)
+        self._pan_tilt = PanTilt(owner, camera)
+        self._zoom = Zoom(owner, camera)
+        self._focus = Focus(owner, camera)
+        self._presets = Presets(owner, camera)
+        self._motion = Motion(owner, camera)
+
+    @property
+    def target(self) -> Target:
+        """Registered address, profile and installation for this camera."""
+        return self._target
+
+    @property
+    def power(self) -> Power:
+        """Read power status for this target."""
+        return self._power
+
+    @property
+    def pan_tilt(self) -> PanTilt:
+        """Control pan and tilt for this target."""
+        return self._pan_tilt
+
+    @property
+    def zoom(self) -> Zoom:
+        """Control zoom for this target."""
+        return self._zoom
+
+    @property
+    def focus(self) -> Focus:
+        """Control focus for this target."""
+        return self._focus
+
+    @property
+    def presets(self) -> Presets:
+        """Recall stored positions for this target."""
+        return self._presets
+
+    @property
+    def motion(self) -> Motion:
+        """Issue an urgent all-axis halt for this target."""
+        return self._motion
 
     @classmethod
     def tcp(

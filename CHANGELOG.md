@@ -11,10 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The isolated `grafton-visca` Python wheel exposes the Rust registry,
   blocking TCP, UDP and shared serial sessions, fresh power and position
-  inquiries, and structured failure and recovery information (#1165).
+  inquiries, and structured failure and recovery information. Read-only
+  targets and control views stay bound to the registered camera (#1165, #1174).
 - Python operations retain a stable ID across waits, timeouts and cancellation.
   Targeted operations expose settlement evidence. Axis STOPs and the urgent
   all-axis halt preserve individual protocol outcomes (#1166).
+- Structured Python failures and drive reports retain their evidence and
+  notes across copying and worker process boundaries (#1173).
 - Python `AsyncCamera` and `AsyncSerialBus` run on the application’s asyncio
   loop. Cancelling an ordinary observation leaves its native receipt available
   for another wait or a protocol cancellation request (#1167).

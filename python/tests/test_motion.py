@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from inspect import iscoroutinefunction
 
+from error_transport import assert_round_trips
 from peer import (
     ACK,
     BUDGET,
@@ -293,6 +294,7 @@ class MotionTests(unittest.TestCase):
                 first.settled(timeout=1)
             self.assertEqual(superseded.exception.operation_id, first.id)
             self.assertEqual(superseded.exception.axes, Axes.ZOOM)
+            assert_round_trips(self, superseded.exception)
             # Samples are stable at 4096, away from the second target.
             evidence = second.settled(timeout=2)
             self.assertIsInstance(evidence, ObservedStable)
@@ -318,13 +320,14 @@ class MotionTests(unittest.TestCase):
             wait = worker.submit(move.settled, 3)
             peer.wait(2)
             sequence = int.from_bytes(peer.headers[1][4:])
-            with self.assertRaises(ConcurrentWaitError):
+            with self.assertRaises(ConcurrentWaitError) as concurrent:
                 move.applied(timeout=0)
             camera.zoom.stop().applied(timeout=1)
             peer.reply(ZOOM_DATA, sequence=sequence)
             with self.assertRaises(Superseded):
                 wait.result(timeout=BUDGET)
             self.assertEqual(peer.writes, [SET_ZOOM, ZOOM, ZOOM_STOP])
+            assert_round_trips(self, concurrent.exception)
 
     def test_partial_halt_and_live_receipt_at_close(self):
         def respond(frame):

@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
+from error_transport import assert_round_trips
 from peer import (
     ACK,
     BUDGET,
@@ -336,6 +337,7 @@ class AsyncDriveTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(QueueFull) as full:
                     await camera.zoom.drive_for(ZoomDirection.IN, duration=0.15)
                 self.assertEqual(full.exception.failure.capacity, 4)
+                assert_round_trips(self, full.exception)
                 self.assertEqual(peer.writes, [TELE, ZOOM_STOP] * 4)
                 await (await camera.zoom.stop()).applied()
                 with patch.object(_drive, "_report", side_effect=ValueError("decode")):
@@ -378,6 +380,8 @@ class AsyncDriveTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(bus.close_error, ExceptionGroup)
             errors = bus.close_error.exceptions
             self.assertTrue(all(isinstance(exc, DriveError) for exc in errors))
+            assert_round_trips(self, errors[0])
+            assert_round_trips(self, bus.close_error)
             reports = await self.foreign_drain(two)
             self.assertEqual(tuple(exc.report for exc in errors), reports)
             self.assertEqual({r.target for r in reports}, {1, 2})

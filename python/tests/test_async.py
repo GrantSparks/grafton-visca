@@ -9,6 +9,7 @@ import sys
 import unittest
 from pathlib import Path
 
+from error_transport import assert_round_trips
 from peer import (
     ACK,
     BUDGET,
@@ -27,6 +28,7 @@ from peer import (
     Peer,
     Recorder,
     addressed,
+    assert_address_binding,
     standard,
 )
 
@@ -100,7 +102,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(error.certainty, Certainty.STILL_LIVE)
                 pending = asyncio.create_task(move.settled(2))
                 await asyncio.sleep(0)
-                with self.assertRaises(ConcurrentWaitError):
+                with self.assertRaises(ConcurrentWaitError) as concurrent:
                     await move.applied(1)
                 pending.cancel()
                 with self.assertRaises(asyncio.CancelledError):
@@ -113,6 +115,8 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
                 )
                 await move.applied(1)
                 self.assertEqual(move.id, identity)
+                assert_round_trips(self, concurrent.exception)
+                assert_round_trips(self, error)
             self.assertEqual(peer.writes, [HOME])
 
     async def test_task_cancellation_and_protocol_cancel(self):
@@ -193,6 +197,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 interrupted.exception.failure.cause.recovery, Recovery.ABANDON
             )
+            assert_round_trips(self, interrupted.exception)
             self.assertTrue(await asyncio.to_thread(peer.disconnected.wait, BUDGET))
             self.assertEqual(peer.writes, [POWER])
 
@@ -260,6 +265,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             targets = [Target(1, G2), Target(2, G2)]
             async with AsyncSerialBus.open(peer.address, targets=targets) as bus:
                 one, two = bus.camera(1), bus.camera(2)
+                assert_address_binding(self, one, two)
                 self.assertEqual(await two.zoom.position(), ZoomPosition(8192))
                 self.assertEqual(await one.zoom.position(), ZoomPosition(4096))
                 with self.assertRaises(KeyError):

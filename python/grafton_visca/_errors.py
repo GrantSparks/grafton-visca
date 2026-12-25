@@ -4,7 +4,7 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, ParamSpec, TypeVar
+from typing import Any, ParamSpec, Self, TypeVar
 
 from . import _native
 from ._values import Axes
@@ -78,14 +78,19 @@ class ViscaError(Exception):
 
     def __init__(self, failure: Failure) -> None:
         super().__init__(failure.message)
-        self.failure = failure
-        self.kind = failure.kind
-        self.stage = failure.stage
-        self.certainty = failure.certainty
-        self.recovery = failure.recovery
-        self.retry_after_seconds = failure.retry_after_seconds
-        self.operation_id = failure.operation_id
-        self.axes = failure.axes
+        self.failure: Failure = failure
+        self.kind: ErrorKind = failure.kind
+        self.stage: FailureStage | None = failure.stage
+        self.certainty: Certainty | None = failure.certainty
+        self.recovery: Recovery = failure.recovery
+        self.retry_after_seconds: float | None = failure.retry_after_seconds
+        self.operation_id: int | None = failure.operation_id
+        self.axes: Axes | None = failure.axes
+
+    def __reduce__(self) -> tuple[type[Self], tuple[Failure], dict[str, object]]:
+        # Exception.args holds the readable message. Reconstruct from the
+        # typed payload and retain instance state, including user notes.
+        return type(self), (self.failure,), self.__dict__
 
 
 class SessionClosed(ViscaError):

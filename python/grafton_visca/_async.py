@@ -72,8 +72,8 @@ class _Owner:
         self._loop = asyncio.get_running_loop()
         self._close_lock = asyncio.Lock()
         self._drives: set[asyncio.Future[None]] = set()
-        self.reports = _Reports(self.native)
-        self.closed = False
+        self.reports: _Reports = _Reports(self.native)
+        self.closed: bool = False
         self._finished = False
         self.close_error: BaseException | None = None
 
@@ -478,14 +478,49 @@ class AsyncCamera(_Session):
 
     def __init__(self, owner: _Owner, target: Target) -> None:
         super().__init__(owner)
-        self.target = target
+        self._target = target
         camera = _call(owner.native.camera, target.camera_id)
-        self.power = AsyncPower(owner, camera)
-        self.pan_tilt = AsyncPanTilt(owner, camera)
-        self.zoom = AsyncZoom(owner, camera)
-        self.focus = AsyncFocus(owner, camera)
-        self.presets = AsyncPresets(owner, camera)
-        self.motion = AsyncMotion(owner, camera)
+        self._power = AsyncPower(owner, camera)
+        self._pan_tilt = AsyncPanTilt(owner, camera)
+        self._zoom = AsyncZoom(owner, camera)
+        self._focus = AsyncFocus(owner, camera)
+        self._presets = AsyncPresets(owner, camera)
+        self._motion = AsyncMotion(owner, camera)
+
+    @property
+    def target(self) -> Target:
+        """Registered address, profile and installation for this camera."""
+        return self._target
+
+    @property
+    def power(self) -> AsyncPower:
+        """Read power status for this target."""
+        return self._power
+
+    @property
+    def pan_tilt(self) -> AsyncPanTilt:
+        """Control pan and tilt for this target."""
+        return self._pan_tilt
+
+    @property
+    def zoom(self) -> AsyncZoom:
+        """Control zoom for this target."""
+        return self._zoom
+
+    @property
+    def focus(self) -> AsyncFocus:
+        """Control focus for this target."""
+        return self._focus
+
+    @property
+    def presets(self) -> AsyncPresets:
+        """Recall stored positions for this target."""
+        return self._presets
+
+    @property
+    def motion(self) -> AsyncMotion:
+        """Issue an urgent all-axis halt for this target."""
+        return self._motion
 
     @classmethod
     def tcp(

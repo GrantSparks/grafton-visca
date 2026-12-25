@@ -4,6 +4,7 @@ import json
 from dataclasses import dataclass
 from enum import StrEnum
 from threading import Lock
+from typing import Self
 
 from . import _native
 from ._errors import Failure, _failure
@@ -106,6 +107,9 @@ class DriveError(Exception):
             f"STOP applied={report.stop_applied}, "
             f"replacement unconfirmed={report.replacement_unconfirmed}"
         )
+
+    def __reduce__(self) -> tuple[type[Self], tuple[DriveReport], dict[str, object]]:
+        return type(self), (self.report,), self.__dict__
 
 
 def _report(raw: str) -> DriveReport:

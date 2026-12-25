@@ -10,6 +10,7 @@ from pathlib import Path
 from grafton_visca import AsyncCamera, DriveError, ZoomDirection
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from error_transport import check_worker  # noqa: E402
 from peer import BUDGET, G2, REJECT, ZOOM, ZOOM_STOP, Peer, standard, wire  # noqa: E402
 
 
@@ -71,3 +72,4 @@ if __name__ == "__main__":
         ]
         # Two Tokio workers plus at most four blocking bridge/DNS threads.
         assert 2 <= threads.count("visca-async") <= 6, threads
+    check_worker()
