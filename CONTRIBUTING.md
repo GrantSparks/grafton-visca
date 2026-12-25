@@ -554,10 +554,9 @@ merge base. Both sides of a rename count and uncertain history runs the
 checks. Only release validation repeats the real-time drive checks. See
 [wheel release instructions](https://github.com/GrantSparks/grafton-visca/blob/main/RELEASING.md#python-wheels).
 
-On Windows, wheel preparation starts alongside the Rust build. Cargo
-serializes compilation in the shared target directory and releases it
-when the Rust tests start. Both checks must pass. Use the job duration
-for runner time since the wheel timer includes the shared build wait.
+On Windows, the wall-clock STOP checks run alone before wheel compilation.
+The other integration tests run alongside wheel validation. Both checks
+must pass. Use the job duration for runner time to count the overlap once.
 
 ### Test time budget
 
