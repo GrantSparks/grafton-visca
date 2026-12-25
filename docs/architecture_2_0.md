@@ -88,7 +88,7 @@ background workers" invariant).
 
 Dropping an ordinary `Operation` detaches observation. The owner keeps
 running while another session, camera or operation handle exists.
-For a [bounded drive](usage_2_0.md#bounded-continuous-motion), dropping
+For a [bounded drive](https://github.com/GrantSparks/grafton-visca/blob/main/docs/usage_2_0.md#bounded-continuous-motion), dropping
 `PendingDrive` or the async `drive_for` future requests withdrawal before
 admission or expedited matching STOP or release after admission. The owner
 retains the original drive deadline even if the observer stops polling.
@@ -1771,7 +1771,8 @@ async behavior equivalent while allowing their calling conventions to remain
 different.
 
 For the preservation inventory and ecosystem list, see
-[`architecture_inventory.md`](architecture_inventory.md). For construction and
-operational examples, see [`usage_2_0.md`](usage_2_0.md). The critical 1.x/v2
-trade-off, size, and reuse analysis is recorded in
+[`architecture_inventory.md`](https://github.com/GrantSparks/grafton-visca/blob/main/docs/architecture_inventory.md).
+For construction and operational examples, see the
+[usage guide](https://github.com/GrantSparks/grafton-visca/blob/main/docs/usage_2_0.md).
+The critical 1.x/v2 trade-off, size, and reuse analysis is recorded in
 [issue #542](https://github.com/GrantSparks/grafton-visca/issues/542#issuecomment-6901336636).

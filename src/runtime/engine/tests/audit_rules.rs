@@ -54,6 +54,42 @@ fn request_pacing_follows_the_latest_lane_write() {
     assert_eq!(pacing.last_inquiry, Some(start + Duration::from_millis(1)));
 }
 
+#[test]
+fn control_and_cleanup_slots_do_not_expand_the_shared_ordinary_budget() {
+    let now = Instant::now();
+    let mut engine = ProtocolEngine::new(
+        policy(EnvelopeKind::Raw, TransportKind::Datagram),
+        target_policies(
+            &[camera(1), camera(2)],
+            TargetPolicy {
+                control_reserve: 2,
+                ..TargetPolicy::test_default()
+            },
+        ),
+        now,
+    )
+    .unwrap();
+    let turn = engine.begin_input_turn(now);
+    engine.admit_in_turn(&turn, command(1)).unwrap();
+    // With one ordinary slot, the first camera can also have two urgent
+    // STOPs and three protected cleanups.
+    for _ in 0..5 {
+        engine.admit_in_turn(&turn, urgent_command(1)).unwrap();
+    }
+    let capacity = engine.policy.capacity;
+    engine.policy.capacity = std::num::NonZeroUsize::MIN;
+    engine.assert_invariants().unwrap();
+
+    // A different camera's inquiry must still share that ordinary slot.
+    engine.policy.capacity = capacity;
+    engine.admit_in_turn(&turn, inquiry(2)).unwrap();
+    engine.policy.capacity = std::num::NonZeroUsize::MIN;
+    assert_eq!(
+        engine.assert_invariants().unwrap_err().as_ref(),
+        "ordinary admission capacity exceeded"
+    );
+}
+
 #[cfg(debug_assertions)]
 fn corrupt_capacity() -> ProtocolEngine {
     let mut engine = engine(EnvelopeKind::Raw, TransportKind::Datagram);
