@@ -33,8 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI and publication now use `actions/checkout` v7.0.1, and CI uploads artifacts
   with `actions/upload-artifact` v7.0.2. Both actions declare Node.js 24.
 - Existing Linux, Windows and macOS jobs check binary wheel installs on
-  standard CPython 3.11 and 3.15 when relevant inputs change. Windows
-  overlaps wheel validation with the Rust serial tests (#1165).
+  standard CPython 3.11 and 3.15 when relevant inputs change. Windows runs
+  the timing-sensitive STOP checks before overlapping wheel validation
+  with the remaining integration tests (#1165).
 
 ## [2.1.0] - 2026-12-22
 
