@@ -27,8 +27,15 @@ def check(path: Path) -> None:
             "ld-linux-x86-64.so.2",
         }
     elif sys.platform == "darwin":
+        # For a Mach-O dylib, -L also lists the image's own install name.
+        # Remove only the LC_ID_DYLIB reported by -D, never other @rpaths.
         links = subprocess.check_output(["otool", "-L", path], text=True)
-        names = {line.split()[0] for line in links.splitlines()[1:]}
+        identity = subprocess.check_output(["otool", "-D", path], text=True)
+        names = {
+            line.strip().split(" (compatibility version", 1)[0]
+            for line in links.splitlines()[1:]
+        }
+        names.difference_update(line.strip() for line in identity.splitlines()[1:])
         unexpected = {
             name
             for name in names
