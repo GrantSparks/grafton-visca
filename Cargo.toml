@@ -43,6 +43,7 @@ keywords = ["ptz", "camera", "visca", "video"]
 exclude = [
     "target/",
     "/tests/",
+    "/python/",
     ".gitignore",
     ".github/",
     ".vscode/",

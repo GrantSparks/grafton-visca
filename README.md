@@ -19,6 +19,9 @@ inspect camera limits, plan a shot and verify a move by inquiry. Run
 See the [2.1.0 notes](CHANGELOG.md#210---2026-12-22)
 for MCP and the [PTZOptics G2 calibration change](docs/camera_profile_support.md#ptzoptics-g2-pan-and-tilt-calibration).
 
+The [Python package](https://github.com/GrantSparks/grafton-visca/tree/main/python)
+uses the same Rust profiles and camera sessions on standard CPython 3.11–3.15.
+
 ## Quick start
 
 Add `grafton-visca` from crates.io to your `Cargo.toml`.

@@ -1,0 +1,8 @@
+__pycache__/
+*.so
+*.pyd
+*.whl
+.mypy_cache/
+.ruff_cache/
+.venv/
+!Cargo.lock

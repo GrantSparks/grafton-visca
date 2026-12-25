@@ -1,0 +1,239 @@
+# grafton-visca for Python
+
+Inspect camera profiles offline and use a native VISCA session over TCP, UDP
+or serial on standard CPython 3.11 through 3.15.
+
+## Installation and discovery
+
+Use the matching binary wheel for standard CPython. A wheel contains the
+native extension and type information. Running it requires neither Rust nor
+an MCP service. For a local wheel, run
+`python -m pip install --only-binary=:all: /path/to/the.whl`.
+This development package has its own version. `RUST_BUILD` records the Rust
+crate version, Git revision and compiler that produced the wheel.
+
+```python
+from grafton_visca import Camera, Profile
+
+profile = Profile.get("ptzoptics_g2")
+with Camera.tcp("192.0.2.10", profile=profile) as camera:
+    print(camera.power.status().name)
+    print(camera.pan_tilt.position())
+    print(camera.zoom.position())
+    print(camera.focus.position())
+```
+
+[Run the example](examples/inquiries.py) with a host or `host:port`.
+Each inquiry reads the camera again. Lens positions are exact register
+codes. Pan and tilt are degrees, positive right and up. Power can also
+report a circuit error. These calls never return a cached setting.
+
+`Profile.all()` is offline. `Profile.get()` requires an exact identifier.
+Inspect `profile.transports` for default ports and serial compatibility,
+`profile.typed_controls` for Rust capabilities, and `profile.facts` for the
+full immutable Rust specification including encodings and any gaps in code
+ranges. Only the controls described here have Python methods. Missing
+domains and unavailable limits are `None`. Focus orientation can be
+`FocusNearEnd.UNKNOWN`. No angle conversion is inferred for a profile with
+unknown geometry.
+
+Use `Camera.udp(address, profile=fr7, mount=Mount.CEILING)` for a ceiling-mounted
+Sony FR7. The profile selects sequence-numbered Sony framing. Match the
+camera's existing installation. Inspect `fr7.pan_tilt.tilt_for(Mount.CEILING)`
+before moving it. Fixed-range cameras reject an explicit mount.
+
+## Ownership and serial addressing
+
+An IP session has one logical camera. The VISCA IP address byte is always
+`0x81`. Register individual IDs 1–7 for serial. `Camera.serial(port, profile=p,
+camera_id=2, baud_rate=9600)` opens a single camera. Open an existing bus
+once to address multiple cameras without resetting or assigning addresses.
+
+```python
+from grafton_visca import Profile, SerialBus, Target
+
+g2 = Profile.get("ptzoptics_g2")
+with SerialBus.open("/dev/ttyUSB0", targets=[Target(1, g2), Target(2, g2)]) as bus:
+    print(bus.camera(2).zoom.position())
+```
+
+Views retain the owner. Closing any camera on a bus closes the entire
+connection. `close()` is idempotent, wakes pending work and waits for transport
+teardown. Using a closed view raises `SessionClosed`. If the context body and
+teardown both fail, the body exception propagates with a note. The secondary
+failure is available as `close_error`. Closing a connection alone gives no
+evidence of physical rest.
+
+Catch `ViscaError` and inspect `kind`, `stage`, `certainty`, `recovery` and
+`retry_after_seconds`. Where the protocol gives no stage or certainty the
+corresponding value is `None`. Only `Recovery.RESUBMIT` permits repeating
+a command. Reconcile an uncertain result by checking current state.
+
+## Movement and recovery
+
+Keep the entire movement area clear. Use `pan_tilt.home()`,
+`pan_tilt.reset()`, `pan_tilt.absolute(pan_degrees, tilt_degrees, pan_speed=…,
+tilt_speed=…)`, `pan_tilt.relative(...)`, `zoom.set_position(zoom_code)`,
+`focus.set_position(focus_code)`, `focus.infinity()` or
+`presets.recall(number)` where supported. Speeds are exact protocol codes
+and presets are zero-based. Rust validates the selected profile, mount and
+ranges before dispatch.
+
+[The movement example](examples/movement.py) waits twice on one receipt.
+
+```python
+from grafton_visca import ObservationTimeout
+
+move = camera.pan_tilt.home()
+move.applied(timeout=2.0)
+try:
+    evidence = move.settled(timeout=1.0)
+except ObservationTimeout:
+    evidence = move.settled(timeout=5.0)
+```
+
+| Evidence | What to do |
+| --- | --- |
+| A returned operation | Save its session-local `id` and retain the handle. Admission can precede the write and ACK. |
+| ACK | A command socket has accepted the request. Keep waiting for application. |
+| `applied()` succeeds | The command completed at the protocol level. Wait for settlement on a targeted move if needed. |
+| `ProfileCompletion` | The selected profile treats completion as settlement for these axes. |
+| `ObservedStable` | Compare `window_seconds` and the raw-code `tolerance` with the application's requirements. A stationary camera can still be away from its target. |
+| `ObservationTimeout` | Wait again on **the same receipt**. The timeout in seconds bounds observation only. A second settlement attempt can request new samples. |
+| `Superseded` | Later motion or a halt prevents attribution. Check the affected axes and current position before acting. |
+| `SettlementObservationFailed` | The move applied. Examine `failure.cause` and make a fresh inquiry without replaying the move. |
+| `ConcurrentWaitError` | One waiter owns this receipt. Finish that wait or issue a separate urgent STOP. Other operations and cameras remain available. |
+| `cancel()` returns `CANCELLED` or `COMPLETED` | Cancellation or completion won. A second call observes that same intent. Neither outcome establishes physical rest. |
+| `CancellationNotSupported` or a failed cancellation | Keep the receipt to observe the original command. Reconcile any uncertain result independently. |
+
+Dropping the receipt detaches observation. Use `pan_tilt.stop()`,
+`zoom.stop()`, `zoom.stop(high_resolution=True)` or `focus.stop()` to get
+an applied-only receipt. For an emergency halt call
+`camera.motion.stop_all()`. Its urgent path fences older queued movement.
+Inspect `pan_tilt`, `zoom` and `focus` in the resulting `HaltReport` even
+after one success. A failed axis retains its own `failure`. An unsupported
+axis may need separate intervention. Verify rest independently.
+
+## Asyncio and cancellation
+
+Use the application's running loop. The paired [camera example](examples/multi_camera.py)
+opens two connections and reads them concurrently.
+
+```python
+import asyncio
+from grafton_visca import AsyncCamera, Profile
+
+
+async def zoom_positions(left: str, right: str):
+    profile = Profile.get("ptzoptics_g2")
+    async with (
+        AsyncCamera.tcp(left, profile=profile) as a,
+        AsyncCamera.tcp(right, profile=profile) as b,
+    ):
+        return await asyncio.gather(a.zoom.position(), b.zoom.position())
+```
+
+`AsyncCamera.udp`, `AsyncCamera.serial` and `AsyncSerialBus.open` take
+the same options as their blocking equivalents. Use a connection plan once,
+either with `async with` or with `camera = await AsyncCamera.tcp(...)` and
+`await camera.aclose()` in a `finally` block. Sessions and their views and
+receipts belong to the loop that opened them. Cross-loop calls raise
+`LoopMismatch`. A later `asyncio.run` can open fresh connections. Each
+connection has its own owner on one shared, bounded Tokio runtime.
+
+Await each submission, then keep its receipt. Cancelling a task before it
+starts makes no request. Once submission starts, the owner can admit the
+move even if the caller never receives a receipt. To retain a handle across
+cancellation, keep a strong reference to the submission task and shield
+that **ordinary targeted submission**.
+
+```python
+submission = asyncio.create_task(camera.pan_tilt.home())
+try:
+    move = await asyncio.shield(submission)
+except asyncio.CancelledError:
+    move = await submission
+    # Hand the receipt to the application's recovery path before propagating.
+    pending_moves[move.id] = move
+    raise
+```
+
+If admission is uncertain and no receipt survived, use a fresh inquiry or
+an urgent `await camera.motion.stop_all()` and check each outcome. Never
+repeat a move to get its receipt. Cancelling `await move.applied()` or
+`await move.settled()` raises `asyncio.CancelledError` and releases the
+waiter. The same receipt can wait again or request protocol cancellation
+with `await move.cancel()`. A second simultaneous waiter fails immediately.
+An issued protocol cancellation can still take effect after its observer
+is cancelled. Other inquiries and urgent stops can proceed independently.
+
+## Bounded continuous movement
+
+The [blocking and asyncio examples](examples/drive.py) use a 250 ms zoom.
+
+```python
+from grafton_visca import ZoomDirection
+
+report = await camera.zoom.drive_for(ZoomDirection.IN, duration=0.25, speed=3)
+report.raise_for_failure()
+```
+
+For a blocking camera omit `await`. The only continuous controls exposed
+by the Python API are bounded. Keep the full motion area clear before use.
+
+| Control | Arguments |
+| --- | --- |
+| `pan_tilt.drive_for` | A `PanTiltDirection`, `pan_speed` and `tilt_speed` codes |
+| `zoom.drive_for` | `ZoomDirection.IN` or `.OUT`, optional `speed` code. High-resolution zoom requires `high_resolution=True` and a code from `profile.zoom.high_resolution_speed`. Zero selects the slowest speed. |
+| `focus.drive_for` | `FocusDirection.NEAR` or `.FAR` with optional `speed` code |
+| `focus.push_auto_focus_for` | Hold the button for the requested time and send the matching release where supported. |
+
+Every call requires a keyword `duration` in **seconds**, from 0.001 to 10
+inclusive. The binding checks the original finite value and rounds to the
+nearest millisecond, with half milliseconds rounded up. The profile must
+support the movement and its exact STOP or release. The Rust owner counts
+queueing against the duration and schedules STOP on its monotonic clock.
+Pacing and transport delays can extend the time to physical application.
+
+`DriveReport` includes the session-local `id`, camera `target`, `axes`,
+`duration_seconds` after rounding, `application`, any drive `failure`,
+`stop_reason`, `replacement_unconfirmed` and the separate `halt` report.
+Check both sides. A drive can be unconfirmed while its STOP applied, or
+the camera can confirm the drive and fail to answer STOP.
+`raise_for_failure()` requires confirmed drive and STOP application with
+no uncertain replacement. Catch `DriveError` to inspect its `report`.
+
+- An expired, abandoned or shutting-down drive gets its matching STOP
+  when it could have affected the camera. Uncertain drive failure can
+  trigger cleanup early. A never-started drive has no STOP.
+- A confirmed replacement can supersede the drive. In that case `halt`
+  is absent and the replacement may still be moving. An ACK alone keeps
+  the previous STOP due. If `replacement_unconfirmed` is true, a later
+  movement may have taken effect. Check the camera independently.
+- Await a drive directly. Cancelling it requests withdrawal before admission
+  or expedited STOP afterwards. The caller still receives
+  `asyncio.CancelledError`. The session retains the result even when
+  cancellation raced a completed reply. `camera.take_drive_reports()`
+  drains completed abandoned reports for **all** addresses. Call it after
+  `await camera.aclose()` to include outstanding cleanup. Drain regularly
+  during a long session to release the owner's bounded report slots.
+- Context exit waits for outstanding STOPs. An undrained failed STOP
+  raises `DriveError` on close. Multiple failures form an exception group.
+  If the context body already failed, its exception stays primary with
+  a note, and `camera.close_error` and the reports remain readable.
+
+Use `motion.stop_all()` for urgent intervention and inspect every axis.
+When a special release is required, inspect that exact outcome as well.
+A confirmed STOP is protocol evidence only. A dead process, runtime
+stall, lost connection or loss of power can prevent delivery. On raw
+TCP and serial, correlation assumes a first answer to every request in
+wire order. Missing or reordered first answers can defeat attribution.
+Check the camera independently if any outcome is uncertain.
+
+The tests use scripted peers and the Rust camera simulator. Register
+readback demonstrates protocol state only. The simulator cannot establish
+real lens travel, physical timing or safety. On loopback the short test
+requires the matching STOP between 100 and 550 ms after the first write
+for a 250 ms drive, while Python is busy or stalled for 700 ms. A separate
+Rust process timestamps both frames. The bound applies only to this fixture.
+Hardware timing depends on the device and transport.

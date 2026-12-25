@@ -1,0 +1,100 @@
+name: Python wheel release
+
+# Dispatch on main after the complete Rust and Python CI has succeeded.
+# Publishing also requires the matching annotated Python tag on this commit.
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        type: boolean
+        description: Publish these tested wheels to PyPI
+        required: true
+        default: false
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: python-wheel-release
+  cancel-in-progress: false
+
+jobs:
+  source:
+    name: Verify the release source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Require the successful main push for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          conclusion="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            --method GET -f event=push -f branch=main -f head_sha="$GITHUB_SHA" \
+            -F per_page=1 --jq '.workflow_runs[0].conclusion')"
+          test "$conclusion" = success
+      - name: Check Python version and annotated tag
+        if: inputs.publish
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("python/Cargo.toml", "rb"))["package"]["version"])')"
+          tag="refs/tags/python-v$version"
+          test "$(git cat-file -t "$tag")" = tag
+          test "$(git rev-parse --verify "$tag^{commit}")" = "$GITHUB_SHA"
+
+  wheels:
+    needs: source
+    name: Tested release wheel on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      RUSTFLAGS: "-D warnings"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0
+      - name: Build once, audit and install on both CPython bounds
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} python/scripts/check_wheel.py --release dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheel-${{ matrix.os }}
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: Publish the tested artifacts
+    needs: wheels
+    if: inputs.publish
+    environment: pypi
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: wheel-*
+          merge-multiple: true
+          path: candidates
+      - name: Verify the three original wheels without rebuilding
+        run: |
+          set -euo pipefail
+          mkdir dist
+          cd candidates
+          wheels=(*-cp311-abi3-*.whl)
+          test "${#wheels[@]}" = 3
+          for wheel in "${wheels[@]}"; do
+            sha256sum --check --strict "$wheel.sha256"
+            mv -- "$wheel" ../dist/
+          done
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

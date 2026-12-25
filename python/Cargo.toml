@@ -1,0 +1,44 @@
+[package]
+name = "grafton-visca-python"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.98"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+grafton-visca = { path = "..", default-features = false, features = [
+    "blocking", "runtime-tokio", "transport-serial", "transport-serial-tokio", "serde",
+] }
+pyo3 = { version = "0.30", features = ["abi3-py311"] }
+pyo3-async-runtimes = { version = "0.30", features = ["tokio-runtime"] }
+tokio = { version = "1.52", features = ["rt-multi-thread", "sync", "macros"] }
+serde_json = "1.0"
+
+# The independent wire recorder is a development executable. None of the
+# simulator, its test controls or these Cargo features enter the wheel.
+[[example]]
+name = "visca-recorder"
+path = "tests/support/recorder.rs"
+
+[dev-dependencies]
+grafton-visca = { path = "..", default-features = false, features = ["test-utils"] }
+tokio = { version = "1.52", features = ["io-util", "net"] }
+
+[build-dependencies]
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+# This downstream consumer has its own lock and no Rust feature matrix.
+[workspace]
