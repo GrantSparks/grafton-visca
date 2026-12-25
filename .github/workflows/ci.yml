@@ -466,6 +466,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          start=$SECONDS
           source .github/scripts/engine-model-tests.sh
           read -r -a skips <<<"$(engine_model_skip_args)"
           suite=(cargo test --no-default-features --features transport-serial,runtime-tokio,runtime-smol)
@@ -484,7 +485,13 @@ jobs:
           rust_tests=$!
           wheel_status=0
           python python/scripts/check_wheel.py --ci || wheel_status=$?
-          wait "$rust_tests"
+          rust_status=0
+          wait "$rust_tests" || rust_status=$?
+          printf 'Windows combined Rust and wheel step took %s seconds. Rust exit %s, wheel exit %s.\n' \
+            "$((SECONDS - start))" "$rust_status" "$wheel_status" | tee -a "$GITHUB_STEP_SUMMARY"
+          if ((rust_status != 0)); then
+            exit "$rust_status"
+          fi
           exit "$wheel_status"
 
   macos:

@@ -20,6 +20,25 @@ TESTS = PACKAGE / "tests"
 LINUX = sys.platform == "linux"
 UV_VERSION = "0.14.0"
 BOUNDS = ("3.11", "3.15")
+# Exact paths only. A new module, including a new smoke dependency, must
+# select every host until its consumers have been checked.
+SHARED_TESTS = {"python/tests/smoke.py"}
+LINUX_ONLY = {
+    "python/examples/drive.py",
+    "python/examples/inquiries.py",
+    "python/examples/movement.py",
+    "python/examples/multi_camera.py",
+    "python/tests/contracts.py",
+    "python/tests/interrupt.py",
+    "python/tests/peer.py",
+    "python/tests/shutdown.py",
+    "python/tests/support/recorder.rs",
+    "python/tests/test_async.py",
+    "python/tests/test_blocking.py",
+    "python/tests/test_drives.py",
+    "python/tests/test_motion.py",
+    "python/tests/test_selection.py",
+}
 
 
 def changed_paths(event, data, root=ROOT):
@@ -41,7 +60,9 @@ def changed_paths(event, data, root=ROOT):
             return None
         if event == "pull_request":
             bases = subprocess.check_output(
-                ["git", "merge-base", "--all", base, head], cwd=root
+                ["git", "merge-base", "--all", base, head],
+                cwd=root,
+                stderr=subprocess.PIPE,
             ).splitlines()
             if len(bases) != 1:
                 return None
@@ -49,6 +70,7 @@ def changed_paths(event, data, root=ROOT):
         diff = subprocess.check_output(
             ["git", "diff", "--name-only", "--no-renames", "-z", base, head, "--"],
             cwd=root,
+            stderr=subprocess.PIPE,
         )
         return [Path(os.fsdecode(name)) for name in diff.split(b"\0") if name]
     except (OSError, KeyError, TypeError, subprocess.CalledProcessError):
@@ -60,6 +82,10 @@ def relevant(paths, *, linux):
         return True
     for path in paths:
         name = path.as_posix()
+        if name in SHARED_TESTS:
+            return True
+        if name in LINUX_ONLY and not linux:
+            continue
         if (
             name.startswith((".cargo/", ".github/", "python/", "src/transport/"))
             or name in ("src/lib.rs", "LICENSE-MIT", "LICENSE-APACHE")
@@ -88,6 +114,25 @@ def relevant(paths, *, linux):
         ):
             return True
     return False
+
+
+def selection(*, ci, release, linux):
+    if release:
+        return True, "full release validation"
+    if not ci:
+        return True, "explicit local validation"
+    try:
+        data = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+        paths = changed_paths(os.environ["GITHUB_EVENT_NAME"], data)
+    except (KeyError, ValueError, OSError):
+        paths = None
+    if paths is None:
+        return True, "change history unavailable or ambiguous"
+    if relevant(paths, linux=linux):
+        return True, "wheel inputs changed on this platform"
+    if not linux and relevant(paths, linux=True):
+        return False, "only Linux checks affected"
+    return False, "no wheel inputs changed"
 
 
 def run(*cmd, cwd, timeout=600):
@@ -289,24 +334,25 @@ def main():
         "--release", type=Path, help="save the tested optimized wheel and checksum"
     )
     args = parser.parse_args()
-    if args.ci and not args.release:
-        try:
-            data = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
-            paths = changed_paths(os.environ["GITHUB_EVENT_NAME"], data)
-        except (KeyError, ValueError, OSError):
-            paths = None
-        if not relevant(paths, linux=LINUX):
-            print("No wheel inputs changed on this platform")
-            return
     start = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="visca-wheel-") as tmp:
-        validate(Path(tmp), args.release)
-    elapsed = time.monotonic() - start
-    message = f"Wheel checks on {sys.platform} took {elapsed:.1f} runner seconds."
-    print(message)
-    if "GITHUB_STEP_SUMMARY" in os.environ:
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-            print(message, file=summary)
+    selected, reason = selection(ci=args.ci, release=args.release, linux=LINUX)
+    try:
+        if selected:
+            with tempfile.TemporaryDirectory(prefix="visca-wheel-") as tmp:
+                validate(Path(tmp), args.release)
+    finally:
+        elapsed = time.monotonic() - start
+        decision = "selected" if selected else "skipped"
+        message = (
+            f"Wheel checks on {sys.platform} {decision} ({reason}). "
+            f"Wheel step took {elapsed:.1f} runner seconds."
+        )
+        print(message)
+        if "GITHUB_STEP_SUMMARY" in os.environ:
+            with open(
+                os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8"
+            ) as summary:
+                print(message, file=summary)
 
 
 if __name__ == "__main__":
