@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The isolated `grafton-visca` Python wheel exposes the Rust registry,
+  blocking TCP, UDP and shared serial sessions, fresh power and position
+  inquiries, and structured failure and recovery information (#1165).
 - Blocking and async cameras now accept typed, bounded movements through
   `Camera::drive_for`. The session owner schedules the matching STOP or
   release, including on caller loss and orderly shutdown. Inspect separate
