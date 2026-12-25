@@ -549,14 +549,22 @@ the simulator only after the production wheel is built.
 
 CI runs this in the existing downstream job on source, profile, fixture,
 manifest, lock and CI changes. Windows and macOS check their own wheel on
-binding, transport, dependency and CI changes. A stacked PR uses its actual
-merge base. Both sides of a rename count and uncertain history runs the
-checks. Only release validation repeats the real-time drive checks. See
+binding, transport, dependency and CI changes. New Python paths run on
+all hosts. Only exact paths in `LINUX_ONLY` in `python/scripts/check_wheel.py`
+can skip the other hosts. When smoke starts using a fixture or helper,
+move it to `SHARED_TESTS` and update the selection tests in the same change.
+Shared inputs take precedence. A stacked PR uses its actual merge base.
+Both sides of a rename count and uncertain history runs the checks.
+Release validation always runs in full and repeats the drive checks. See
 [wheel release instructions](https://github.com/GrantSparks/grafton-visca/blob/main/RELEASING.md#python-wheels).
 
 On Windows, the wall-clock STOP checks run alone before wheel compilation.
 The other integration tests run alongside wheel validation. Both checks
-must pass. Use the job duration for runner time to count the overlap once.
+must pass. The job summary gives the wheel decision and timer, plus the
+combined step time and exit codes on Windows. Use whole job durations to
+count overlap once. Compare like events and cache hits separately. Record
+wall time, summed job seconds and the last job to finish before comparing
+the median of five comparable PRs.
 
 ### Test time budget
 
