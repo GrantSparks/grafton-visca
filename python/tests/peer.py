@@ -219,7 +219,11 @@ class Peer(Transcript):
 
 
 class Recorder(Transcript):
-    """Drive the repository simulator in a separate Rust process."""
+    """Drive the simulator in a separate Rust process.
+
+    Replies and stdout use separate streams. Use wait() for a live milestone
+    and check the full transcript after context exit joins the reader.
+    """
 
     def __init__(self):
         super().__init__()

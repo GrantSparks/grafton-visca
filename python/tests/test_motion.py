@@ -195,9 +195,9 @@ class MotionTests(unittest.TestCase):
             self.assertNotEqual(focus.id, move.id)
             focus.applied(timeout=2)
             self.assertEqual(camera.focus.position().code, 0x1234)
-            self.assertEqual(
-                peer.writes, [SET_ZOOM, ZOOM, SET_FOCUS, wire("FocusPositionInquiry")]
-            )
+        self.assertEqual(
+            peer.writes, [SET_ZOOM, ZOOM, SET_FOCUS, wire("FocusPositionInquiry")]
+        )
 
     def test_profile_verified_moves_and_stops(self):
         with Peer() as peer, Camera.tcp(peer.address, profile=G2) as camera:

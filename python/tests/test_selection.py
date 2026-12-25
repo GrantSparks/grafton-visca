@@ -5,6 +5,8 @@ import runpy
 import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -103,12 +105,15 @@ class WheelSelection(unittest.TestCase):
                     LINUX=False,
                     changed_paths=lambda *_: [Path("python/tests/contracts.py")],
                 ):
-                    with patch("sys.argv", ["check_wheel.py", "--ci"]):
+                    with (
+                        patch("sys.argv", ["check_wheel.py", "--ci"]),
+                        redirect_stdout(StringIO()) as output,
+                    ):
                         gate["main"]()
-                    self.assertIn(
-                        "skipped (only Linux checks affected)", summary.read_text()
-                    )
-                    self.assertIn("runner seconds", summary.read_text())
+                    message = summary.read_text()
+                    self.assertEqual(output.getvalue(), message)
+                    self.assertIn("skipped (only Linux checks affected)", message)
+                    self.assertIn("runner seconds", message)
                     for linux in (False, True):
                         self.assertTrue(
                             selection(ci=True, release=Path(tmp), linux=linux)[0]
