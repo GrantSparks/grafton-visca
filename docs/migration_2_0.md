@@ -550,7 +550,7 @@ ND-filter position inquiries.
 | `CommandId` used as a cancellation key | `OperationId` (from `operation.id()`) is read-only observability only; it can no longer authorize waiting or cancellation. Cancel through the owning `Operation` handle. |
 | `cancel_command(ViscaSocket)` and `cancel_socket(ViscaSocket)` (cancel by socket) | There is no public cancel-by-socket call — socket cancellation is owner-only and is driven by cancelling the specific `Operation`. `ViscaSocket` still exists (`grafton_visca::types::ViscaSocket`) as a value type but is not a cancellation entry point. To force motion to end, submit the typed STOP. |
 | `InFlightDyn`/legacy dynamic operation wrappers | Concrete facade `Operation<operation::Targeted>` and `Operation<operation::AppliedOnly>`. Applied-only handles have no settled operation. |
-| Dropping an operation handle | Unchanged from 1.x: drop is `detach` and never stops hardware. See [Drop never stops hardware](#drop-never-stops-hardware) for the scoped stop-on-exit pattern. |
+| Dropping an operation handle | Ordinary operations still detach as in 1.x. See [Operation drop and bounded drive cleanup](#operation-drop-and-bounded-drive-cleanup) for timed drives and the scoped stop-on-exit pattern. |
 | Raw `command::RawInquiryPayload`/untyped response assumptions | `raw::PlainRequest`, `raw::InquiryRequest`, `raw::TargetedRequest`, or `raw::AppliedOnlyRequest`, with an explicit response parser/spec. |
 | `ViscaCommand::encoded_size` allocation hint | No counterpart. Declare `Request::MAX_SIZE` as the upper bound and return the actual frame length from `write_into`; shorter frames are accepted (#873). |
 | `ViscaCommand` response-associated-type extensions | The typed `Request`/`Inquiry`/`OperationCommand` contract and `ResponseParser` for custom decoding. |
@@ -730,19 +730,27 @@ resulting dispatch order at the transport boundary rather than reaching into the
 scheduler. For deterministic scheduling in downstream tests, use the
 `test-utils` transports and executors.
 
-## Drop never stops hardware
+## Operation drop and bounded drive cleanup
 
-Dropping an operation handle is exactly `detach`. It relinquishes the observer
-and nothing else: the owner keeps the protocol lifecycle, never reads a dropped
-handle as cancellation, and no STOP reaches the camera. An early `?`, a panic
-unwinding past a live handle, or a forgotten binding therefore leaves physical
-movement running until something else ends it.
+Dropping an ordinary `Operation` is equivalent to `detach`. The owner keeps
+the protocol lifecycle and the drop requests no cancellation or STOP.
+An early `?` or a panic can therefore leave movement running.
 
-**This is not a 2.0 change.** 1.x behaved identically — `src/camera/inflight.rs`
-on the 1.x line documents "drop == detach ... Dropping never stops the command",
-pinned there by `tests/issue_539_blocking_handle_test.rs`. Nothing to migrate;
-it is documented here because the consequence is physical and easy to assume
-otherwise.
+1.x behaved identically for ordinary operations, as documented in
+`src/camera/inflight.rs` and tested in `tests/issue_539_blocking_handle_test.rs`
+on the 1.x line.
+
+For a timed movement starting in 2.2.0, use the
+[bounded drive examples](usage_2_0.md#bounded-continuous-motion).
+Dropping a `PendingDrive` or an async `drive_for` future requests withdrawal
+before admission or expedited matching STOP or release afterwards.
+The owner keeps the original deadline even if the caller stops polling.
+
+Dropping the last owner handle or calling `shutdown()` initiates shutdown
+and expedites outstanding bounded cleanups. Call `close()` on a session
+clone to wait for transport release, then drain abandoned reports with
+`session.take_drive_reports()` even if close failed. A successful close
+alone establishes neither STOP success nor physical rest.
 
 To end motion, submit a stop: `camera.pan_tilt().stop()`, `camera.zoom().stop()`,
 `camera.focus().stop()`, or `camera.motion().stop_all()`. `cancel` records
@@ -751,7 +759,10 @@ protocol cancellation and does not by itself prove motion ended.
 `stop_all()` is one owner halt with a common deadline for preparation,
 admission, STOP dispatch, and observation. An outer error means the owner did
 not accept the halt. After acceptance, `HaltReport` independently reports
-`Unsupported`, `Applied`, or `Failed(error)` for pan/tilt, zoom, and focus.
+`Unsupported`, `NotRequested`, `Applied`, or `Failed(error)` for each action.
+On an FR7 a manual focus drive and a held Push AF button need separate
+commands. Check `focus_stop()` and `push_auto_focus_release()` for their
+individual outcomes. Either failure makes the combined `focus` outcome fail.
 Inspect every supported axis result, or call `into_result()` when the first
 failure is sufficient. For example, the blocking form is
 `camera.motion().stop_all()?.into_result()?;`.

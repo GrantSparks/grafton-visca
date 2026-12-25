@@ -6,17 +6,19 @@ same camera controls.
 
 ## Upgrading from 2.1.0
 
-The 2.2.0 candidate keeps the existing features, constructors, operation
+Version 2.2.0 keeps the existing features, constructors, operation
 handles and Rust 1.98 minimum. Update both crates together if you import
 `grafton-visca-macros` directly. Existing receipt waits and protocol
 cancellation keep their meaning. Dropping an ordinary receipt still detaches.
 
+Bounded drives require `grafton-visca` 2.2.0 or later.
 For a finite movement, replace a separate drive, sleep and STOP sequence
 with [`Camera::drive_for`](#bounded-continuous-motion). The session owner
 keeps the STOP deadline even if the observer disappears. Check the movement
 and STOP outcomes separately and drain abandoned results before reusing
 capacity. The non-exhaustive `HaltOutcome` now includes `NotRequested` for
-axes outside a bounded drive. `Unsupported` still indicates a missing STOP.
+actions outside a bounded drive or skipped by a halt. `Unsupported` still
+indicates a missing STOP.
 
 On the FR7, explicitly release Push AF before pressing it again. A focus
 move or preset does not release the button. [MCP](mcp.md#compatibility)
@@ -44,7 +46,8 @@ clients keep their existing tools, fields and units.
 | Loopback MCP over Streamable HTTP | `mcp-http` (includes `mcp`) |
 | MCP rehearsal without hardware | Add `test-utils` to either MCP feature |
 
-MCP requires 2.1.0 or later. See the [client and embedding guide](mcp.md).
+MCP was introduced in 2.1.0. For the updated drive schema and FR7 recovery
+behavior, use 2.2.0 or later. See the [client and embedding guide](mcp.md).
 
 `runtime-tokio` and `runtime-smol` each enable `async`. You can enable both
 and choose a runtime per session. The default `blocking` feature uses native
@@ -532,10 +535,10 @@ and `submit` for a typed operation. Custom requests declare their class with
 state. Every wait borrows its handle and caches what it observes, so a timed-out
 wait can be retried and `settled` can follow `applied`; `cancel` is one
 idempotent intent that reports its owner outcome, and `detach` is the explicit
-fire-and-forget choice. Dropping a handle is exactly `detach` and never stops
-hardware, so an error path leaves movement running until something else ends
-it; see the scoped stop-on-exit guard in
-[`migration_2_0.md`](migration_2_0.md#drop-never-stops-hardware).
+fire-and-forget choice. Dropping an ordinary `Operation` detaches observation.
+Movement may continue after an early return. See the
+[scoped stop-on-exit guard](migration_2_0.md#operation-drop-and-bounded-drive-cleanup)
+and the [bounded drive examples](#bounded-continuous-motion).
 
 On the async facade, dropping an `execute`, `inquire`, `submit`, or
 `motion().stop_all()` future before its owner admission prevents the request
@@ -586,15 +589,17 @@ press. See the [blocking](../examples/operation_handles.rs) and
   press on the same target fails admission until release is confirmed.
   After a failed release, check the camera and use
   `focus().push_auto_focus_release()` to retry it explicitly.
-- Dropping the async `drive_for` future before admission withdraws the drive. Afterwards
-  it requests an expedited STOP. A running session owner can make progress
-  even if the caller never polls again. Use `session.take_drive_reports()`
+- Dropping a `PendingDrive` or the async `drive_for` future requests withdrawal
+  before admission or expedited matching STOP or release afterwards.
+  The owner keeps the original deadline even if the caller stops polling.
+  Use `session.take_drive_reports()`
   to drain abandoned reports, including failed STOPs. Each occupies a slot
   until collected. A full queue rejects new bounded drives.
-- Orderly shutdown expedites pending STOPs. Close a session clone to await
-  teardown and keep the original for collecting reports. Preserve both
-  teardown errors and motion evidence. A successful close alone cannot tell
-  you whether a STOP succeeded.
+- Dropping the last owner handle or calling `shutdown()` starts shutdown
+  and expedites outstanding bounded cleanups. To wait for transport release,
+  call `session.clone().close()` (add `.await` for async) and keep the
+  original for collecting reports, even if close fails. A successful close
+  alone establishes neither STOP application nor physical rest.
 
 Adapters with interruptible waits or fallible result conversion can use
 `camera.start_drive_for(&command, duration)` on either facade. This queues

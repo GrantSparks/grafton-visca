@@ -84,16 +84,21 @@ without an engine verdict preserves its known stop reason or reports
 There are no public callbacks, user-supplied lifecycle IDs, or unbounded
 queues. The only background thread is a blocking session's owner worker: one
 per session, not per camera (D24, #780, revising the earlier "no per-camera
-background workers" invariant). Drop is not a protocol motion action:
-dropping an operation handle detaches its observation, and dropping a
-non-final shared `Session`, camera view, or operation leaves the shared owner
-and other views running. Dropping the final owner handle signals the owner to
-stop; the async owner task or blocking worker then releases its transport,
-without the drop joining it. Neither release path issues a protocol STOP. Use
-`shutdown` for an explicit shutdown signal or consuming `close` for the
-deterministic release barrier: blocking `close` joins the worker thread. An
-operation handle must be explicitly cancelled or detached according to its
-documented lifecycle.
+background workers" invariant).
+
+Dropping an ordinary `Operation` detaches observation. The owner keeps
+running while another session, camera or operation handle exists.
+For a [bounded drive](usage_2_0.md#bounded-continuous-motion), dropping
+`PendingDrive` or the async `drive_for` future requests withdrawal before
+admission or expedited matching STOP or release after admission. The owner
+retains the original drive deadline even if the observer stops polling.
+
+Dropping the final owner handle or calling `shutdown()` initiates shutdown.
+The owner expedites outstanding bounded cleanups. To wait for transport
+release, call `close()` on a session clone. Blocking close joins the worker.
+Async close awaits the actor's transport teardown. Use the retained session's
+`take_drive_reports()` to inspect abandoned results even if close failed.
+Successful teardown alone proves neither STOP application nor physical rest.
 
 ### Timeout and retry ownership
 
@@ -1723,8 +1728,8 @@ its conclusion rather than a caller-side timeout.
 Use the noun view for ordinary controls and `submit` when a caller needs an
 explicit operation lifecycle. `motion().stop_all()`,
 `motion().is_moving(...)`, and `motion().wait_until_idle(...)` are the only
-camera-level motion safety/observation entry points. A dropped handle is not
-an automatic STOP; emergency stopping is an explicit STOP or motion operation.
+camera-level motion safety/observation entry points. For urgent intervention
+send an explicit STOP or halt. Only bounded drives schedule their own cleanup.
 
 `stop_all()` is one bounded owner transaction returning `HaltReport`. If the
 caller abandons the halt before the owner claims it, the owner rejects every
@@ -1742,6 +1747,9 @@ deadline and normal protocol gates. Sibling raw STOPs wait for attributable ACKs
 not each other's completions. A final write guard discards expired or stale
 staged STOPs without fabricating transport failures. Later admissions remain
 eligible; raw/custom commands participate only when they declare motion axes.
+On an FR7 the halt admits independent manual focus STOP and Push AF release
+requests when both are due. `focus_stop()` and `push_auto_focus_release()`
+retain each result. Either failure makes the combined `focus` outcome fail.
 
 Broadcast address assignment and interface clear are transport-lifecycle
 controls, not camera requests; the serial handshake owns them before the target

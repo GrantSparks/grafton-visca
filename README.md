@@ -24,13 +24,17 @@ uses the same Rust profiles and camera sessions on standard CPython 3.11–3.15.
 
 ## Quick start
 
-Add `grafton-visca` from crates.io to your `Cargo.toml`.
-The default blocking API needs no async runtime.
-Rust 1.98 or later is supported on Linux, macOS, and Windows.
+[Bounded drives](docs/usage_2_0.md#bounded-continuous-motion) require
+`grafton-visca` 2.2.0 or later. See the [2.2.0 notes](CHANGELOG.md#unreleased)
+for cleanup and recovery changes. The default blocking API needs no async
+runtime. Rust 1.98 or later is supported on Linux, macOS, and Windows.
+
+For a local checkout, use a path dependency pointing at the checkout root.
+Once 2.2.0 is available on crates.io, add this to your `Cargo.toml`.
 
 ```toml
 [dependencies]
-grafton-visca = "2.1.0"
+grafton-visca = "2.2.0"
 ```
 
 Read power and zoom from a PTZOptics G2 over TCP. Replace `192.0.2.10` with

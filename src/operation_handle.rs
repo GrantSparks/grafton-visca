@@ -24,7 +24,7 @@ macro_rules! operation_handle {
         /// [`applied`](Self::applied). After an observation timeout the
         /// operation keeps running and the handle can wait again.
         ///
-        /// # Dropping never stops the camera
+        /// # Dropping an ordinary operation detaches observation
         ///
         /// Dropping the handle [detaches](Self::detach) observation. A drive
         /// can continue after an early return or panic. End continuous motion

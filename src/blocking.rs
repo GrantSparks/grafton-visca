@@ -5,8 +5,10 @@
 //! the worker and connection. Operation handles are `Send + Sync` and can move
 //! between threads.
 //!
-//! [`Session::close`] waits for the worker to release the transport. Dropping
-//! the last handle initiates shutdown. Send a typed STOP to end continuous motion.
+//! Dropping an ordinary [`Operation`] detaches observation. Dropping the last
+//! owner handle initiates shutdown and expedites outstanding bounded drive
+//! cleanups. [`Session::close`] waits for the worker to release the transport.
+//! Check abandoned results with [`Session::take_drive_reports`] on a retained clone.
 
 use crate::observability::DiagnosticCapacity;
 use std::{fmt, marker::PhantomData, sync::Arc, time::Duration};
