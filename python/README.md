@@ -123,6 +123,7 @@ opens two connections and reads them concurrently.
 import asyncio
 from grafton_visca import AsyncCamera, Profile
 
+
 async def zoom_positions(left: str, right: str):
     profile = Profile.get("ptzoptics_g2")
     async with (
@@ -183,7 +184,7 @@ by the Python API are bounded. Keep the full motion area clear before use.
 | Control | Arguments |
 | --- | --- |
 | `pan_tilt.drive_for` | A `PanTiltDirection`, `pan_speed` and `tilt_speed` codes |
-| `zoom.drive_for` | `ZoomDirection.IN` or `.OUT`, optional `speed` code. High-resolution zoom requires `high_resolution=True` and an exact speed, including zero for the slowest speed. |
+| `zoom.drive_for` | `ZoomDirection.IN` or `.OUT`, optional `speed` code. High-resolution zoom requires `high_resolution=True` and a code from `profile.zoom.high_resolution_speed`. Zero selects the slowest speed. |
 | `focus.drive_for` | `FocusDirection.NEAR` or `.FAR` with optional `speed` code |
 | `focus.push_auto_focus_for` | Hold the button for the requested time and send the matching release where supported. |
 
@@ -234,5 +235,5 @@ readback demonstrates protocol state only. The simulator cannot establish
 real lens travel, physical timing or safety. On loopback the short test
 requires the matching STOP between 100 and 550 ms after the first write
 for a 250 ms drive, while Python is busy or stalled for 700 ms. A separate
-Rust process timestamps both frames. This is a regression bound for the
-fixture, not a hardware timing guarantee.
+Rust process timestamps both frames. The bound applies only to this fixture.
+Hardware timing depends on the device and transport.

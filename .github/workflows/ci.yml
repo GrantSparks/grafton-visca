@@ -414,18 +414,32 @@ jobs:
     name: Downstream 2.0 contract fixture
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      # Use the same cache and target directory for both isolated consumers.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - run: cargo test --manifest-path tests/fixtures/downstream_2_0/Cargo.toml
+      - name: Installed Python wheel and camera contracts
+        run: python3 python/scripts/check_wheel.py --ci
 
   windows:
     name: Windows check and serial tests
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
@@ -454,13 +468,20 @@ jobs:
           source .github/scripts/engine-model-tests.sh
           read -r -a skips <<<"$(engine_model_skip_args)"
           cargo test --no-default-features --features transport-serial,runtime-tokio,runtime-smol --lib --test integration -- "${skips[@]}"
+      - name: Platform wheel and serial dependencies
+        run: python python/scripts/check_wheel.py --ci
 
   macos:
     name: macOS check
     runs-on: macos-latest
     timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@f8be11a05b1d4f3fcebe6410cc16743212b999b0 # 1.98.0
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
@@ -474,6 +495,8 @@ jobs:
           transport::blocking::helper_tests
           transport::serial::tests
           fractional_serial_idle_reads_do_not_escalate_receive_pauses
+      - name: Platform wheel and serial dependencies
+        run: python3 python/scripts/check_wheel.py --ci
 
   cargo-deny:
     name: Cargo Deny

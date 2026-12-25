@@ -7,6 +7,33 @@ commit are required for every publication. Hardware smoke checks are optional
 and private for both stable releases and prereleases; they require no public
 device inventory, run record or sign-off (#1008).
 
+## Python wheels
+
+The Python distribution has an independent version in `python/Cargo.toml`.
+Update its lockfile and the Unreleased record together. Bumping the Rust
+workspace version also requires refreshing the path packages in
+`python/Cargo.lock`. The PyO3 consumer stays unpublished on crates.io.
+
+1. Wait for the complete main-push CI to succeed. For a release, configure
+   the protected `pypi` environment and the
+   [PyPI trusted publisher](https://docs.pypi.org/trusted-publishers/using-a-publisher/)
+   for `python-release.yml`. Confirm the distribution name and version.
+   Create an annotated `python-v<version>` tag for that exact green
+   commit, using the version from the Python Cargo manifest.
+2. Dispatch **Python wheel release** on that same main commit with
+   publication enabled. The workflow checks the tag and CI before building
+   one optimized `cp311-abi3` wheel each for Linux x86-64, Windows x86-64
+   and macOS arm64. For a standalone rehearsal, leave publication disabled.
+   Rehearsals need no tag and their artifacts stay in Actions.
+3. Before approving the `pypi` environment, review the ABI and serial
+   dependency audits, binary installs at the supported CPython bounds and
+   the longer Linux drive checks in this run. The wheel embeds the linked
+   Rust version, exact commit and compiler. The separate publisher verifies
+   the checksums and sends those same files unchanged. No checkout,
+   compiler or repository code runs in the publishing job.
+
+The instructions below apply to the two Rust crates.
+
 ## Version and changelog
 
 1. Choose the release version. The next release is `2.1.0`, following `2.0.0`.

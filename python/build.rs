@@ -1,7 +1,7 @@
 //! Record the version of the linked path dependency and the exact checkout.
 //! Watch both HEAD and the symbolic branch for incremental builds in worktrees.
 
-use std::{env, error::Error, fs, process::Command};
+use std::{env, error::Error, fs, path::PathBuf, process::Command};
 
 fn git(args: &[&str]) -> Option<String> {
     let output = Command::new("git").args(args).output().ok()?;
@@ -12,6 +12,11 @@ fn git(args: &[&str]) -> Option<String> {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    let out = PathBuf::from(env::var_os("OUT_DIR").ok_or("missing Cargo output directory")?);
+    for license in ["LICENSE-MIT", "LICENSE-APACHE"] {
+        println!("cargo:rerun-if-changed=../{license}");
+        fs::copy(format!("../{license}"), out.join(license))?;
+    }
     println!("cargo:rerun-if-changed=../Cargo.toml");
     let manifest = fs::read_to_string("../Cargo.toml")?.parse::<toml::Table>()?;
     let version = manifest["workspace"]["package"]["version"]

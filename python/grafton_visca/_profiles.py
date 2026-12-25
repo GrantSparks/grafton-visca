@@ -106,6 +106,7 @@ class ZoomLimits:
     optical_codes: Range[int]
     digital_codes: Range[int] | None
     speed: Range[int]
+    high_resolution_speed: Range[int] | None
     direct: bool
     variable: bool
     optical_ratio: float | None
@@ -251,6 +252,9 @@ def _profile(row: dict[str, Any]) -> Profile:
             _codes(row["optical_codes"]),
             _codes(row["digital_codes"]) if row["digital_codes"] else None,
             _codes(zoom["speed"]),
+            _codes(row["high_resolution_speed"])
+            if row["high_resolution_speed"]
+            else None,
             zoom["direct"],
             zoom["variable"],
             zoom["optical_ratio"],

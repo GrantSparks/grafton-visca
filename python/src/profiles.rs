@@ -4,6 +4,7 @@ use grafton_visca::{
     capabilities::TypedSupportSurface,
     config::{MountPosition, TargetRegistration},
     profiles::ProfileId,
+    types::HighResolutionZoomSpeed,
     Result,
 };
 use pyo3::prelude::*;
@@ -38,6 +39,10 @@ fn row(id: ProfileId) -> Result<Value> {
         "spec": spec,
         "optical_codes": caps.zoom.as_ref().map(|zoom| zoom.optical_range()),
         "digital_codes": caps.zoom.as_ref().and_then(|zoom| zoom.digital_range()),
+        "high_resolution_speed": caps.supports(TypedSupportSurface::HighResolutionZoom).then(|| json!({
+            "min": HighResolutionZoomSpeed::MIN.value(),
+            "max": HighResolutionZoomSpeed::MAX.value(),
+        })),
         "pan_degrees": geometry.map(|g| g.pan_range_degrees()),
         "tilt": tilt,
         "settlement_axes": spec.settlement_axes(),

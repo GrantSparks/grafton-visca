@@ -1,5 +1,6 @@
 """Small binary-only interpreter check. Run with python -I outside the checkout."""
 
+import os
 import socket
 import sys
 import sysconfig
@@ -12,10 +13,18 @@ from grafton_visca import RUST_BUILD, Camera, Profile, ZoomPosition
 
 
 def smoke() -> None:
+    if len(sys.argv) > 1:
+        assert f"{sys.version_info.major}.{sys.version_info.minor}" == sys.argv[1]
+    assert sys.implementation.name == "cpython"
+    assert not sysconfig.get_config_var("Py_GIL_DISABLED")
+    if "VISCA_REVISION" in os.environ:
+        assert RUST_BUILD.revision == os.environ["VISCA_REVISION"], RUST_BUILD
     package = Path(grafton_visca.__file__).resolve()
     assert package.is_relative_to(Path(sys.prefix).resolve()), package
     assert package.with_name("py.typed").is_file()
     assert package.with_name("_native.pyi").is_file()
+    for name in ["LICENSE-APACHE", "LICENSE-MIT"]:
+        assert (package.parent / "licenses" / name).is_file()
     files = distribution("grafton-visca").files
     assert files
     assert len([file for file in files if file.suffix in {".so", ".pyd"}]) == 1

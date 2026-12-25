@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.12,<2"]
+requires = ["maturin==1.17.0"]
 build-backend = "maturin"
 
 [project]
@@ -22,7 +22,10 @@ Issues = "https://github.com/GrantSparks/grafton-visca/issues"
 module-name = "grafton_visca._native"
 python-source = "."
 locked = true
-include = [{ path = "grafton_visca/py.typed", format = "wheel" }]
+include = [
+    { path = "grafton_visca/py.typed", format = "wheel" },
+    { path = "LICENSE-*", from = "out-dir", to = "grafton_visca/licenses/" },
+]
 
 [tool.mypy]
 python_version = "3.11"

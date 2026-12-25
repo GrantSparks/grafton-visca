@@ -532,6 +532,28 @@ bash .github/scripts/test-all-features.sh
 cargo test -- --nocapture
 ```
 
+### Python wheel
+
+The unpublished consumer under `python/` has its own Cargo workspace and
+tracked lockfile. Refresh `python/Cargo.lock` when a path dependency changes
+version. Keep the Rust library's defaults and feature matrix independent.
+
+Run `python3 python/scripts/check_wheel.py` from a checkout with Git, pip
+and the pinned Rust toolchain available. The script provisions the pinned
+tools under a temporary directory and builds a single locked development
+wheel. It audits the stable ABI and native dependencies, then installs the
+same artifact offline on standard CPython 3.11 and 3.15 in fresh environments
+outside the source tree. On Linux the lower bound runs the typed consumer
+contracts and the hardware-free suite. The separate Rust recorder links
+the simulator only after the production wheel is built.
+
+CI runs this in the existing downstream job on source, profile, fixture,
+manifest, lock and CI changes. Windows and macOS check their own wheel on
+binding, transport, dependency and CI changes. A stacked PR uses its actual
+merge base. Both sides of a rename count and uncertain history runs the
+checks. Only release validation repeats the real-time drive checks. See
+[wheel release instructions](https://github.com/GrantSparks/grafton-visca/blob/main/RELEASING.md#python-wheels).
+
 ### Test time budget
 
 The whole feature matrix (`test`, `clippy` and `doc` modes) should finish in
